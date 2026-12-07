@@ -8,6 +8,10 @@ import {
   saveLanguagePreference,
   saveActiveSession,
   loadActiveSession,
+  saveCampaignCheckpoint,
+  restoreCampaignCheckpoint,
+  deleteCampaignCheckpoint,
+  listCampaignCheckpoints,
 } from './state.js';
 import { api } from './api.js';
 import { t, HERO_SCENES } from './i18n.js';
@@ -16,34 +20,47 @@ import {
   TUTORIAL_NOTES,
   renderTutorialNotesMarkup,
   renderProfileSheetMarkup,
+  renderCharacterSlotsMarkup,
   renderDraftAvatarMarkup,
   renderDraftTagsMarkup,
   renderDraftStatsMarkup,
   renderDraftListsMarkup,
+  renderPublicRoomsMarkup,
+  renderLobbyPlayersMarkup,
 } from './pages.js';
 import {
   rollDice,
   sendAction,
   sendChatMessage,
+  getActiveHero,
+  renderHeroInventoryMarkup,
+  renderInitiative,
   renderSceneHistoryMarkup,
   renderChatMessagesMarkup,
   renderDiceResultMarkup,
   renderJournalMarkup,
 } from './game.js';
-import { getCurrentSceneImage, openImageLightbox } from './image_display.js';
-import { openDiceModal, openSettingsModal } from './components/modals.js';
+import {
+  openImageLightbox,
+  bindSceneImageEvents,
+  updateSceneImageHost,
+} from './image_display.js';
+import { openSettingsModal, openCheckpointsModal } from './components/modals.js';
 import { showToast } from './components/toast.js';
 import { sound } from './audio.js';
 import {
-  CLASSES,
-  STAT_META,
-  TOTAL_STAT_POINTS,
   computeMaxHp,
   loadCharacters,
   saveCharacters,
   createEmptyDraft,
   getRaceName,
   getClassName,
+  getBaseStatsForClass,
+  getRemainingBonusPoints,
+  autoAllocateStats,
+  applyClassAndRaceToDraft,
+  normalizeCharacter,
+  getFixedTraits,
 } from './characters.js';
 
 function qs(sel, root = document) {
@@ -85,7 +102,83 @@ function getPageFromHash() {
   return raw;
 }
 
+let lobbyPollTimer = null;
+
+function stopLobbyPolling() {
+  if (lobbyPollTimer) {
+    clearInterval(lobbyPollTimer);
+    lobbyPollTimer = null;
+  }
+}
+
+async function pollLobbyRoom(notifyManual = false) {
+  if (state.currentPage !== 'lobby' || !state.currentRoom?.room_code) {
+    stopLobbyPolling();
+    return;
+  }
+  if (!notifyManual && document.hidden) return;
+
+  try {
+    const prevPlayers = (state.currentRoom.players || []).join(',');
+    const prevCount = (state.currentRoom.players || []).length;
+    const fresh = await api.getRoomDetails(state.currentRoom.room_code);
+    if (!fresh) return;
+
+    state.currentRoom = fresh;
+    const nextPlayers = (fresh.players || []).join(',');
+    const nextCount = (fresh.players || []).length;
+
+    if (nextPlayers !== prevPlayers || notifyManual) {
+      const host = qs('#lobbyPlayersHost');
+      const cnt = qs('#lobbyPlayersCount');
+      if (host) host.innerHTML = renderLobbyPlayersMarkup();
+      if (cnt) cnt.textContent = String(nextCount);
+      saveActiveSession();
+
+      if (nextCount > prevCount) {
+        sound.playSelect();
+        showToast('К костру присоединился новый путник!', 'success', 2600);
+      } else if (notifyManual) {
+        showToast('Состав отряда обновлён.', 'info', 1800);
+      }
+    }
+  } catch {
+    if (notifyManual) {
+      showToast('Не удалось обновить комнату.', 'error');
+    }
+  }
+}
+
+function startLobbyPolling() {
+  stopLobbyPolling();
+  if (state.currentPage !== 'lobby' || !state.currentRoom?.room_code) return;
+  lobbyPollTimer = setInterval(() => pollLobbyRoom(false), 3500);
+}
+
+async function loadPublicRooms(showFeedback = false) {
+  const host = qs('#publicRoomsHost');
+  if (!host) return;
+  host.innerHTML = renderPublicRoomsMarkup([], 'loading');
+
+  try {
+    const list = await api.getPublicRooms();
+    state.rooms = Array.isArray(list) ? list : [];
+    host.innerHTML = renderPublicRoomsMarkup(state.rooms, 'ready');
+    host.querySelectorAll('[data-join-public-room]').forEach((btn) => {
+      btn.addEventListener('click', () => handleJoinRoom(btn.dataset.joinPublicRoom));
+    });
+    if (showFeedback) {
+      showToast(`Найдено открытых комнат: ${state.rooms.length}`, 'info', 2000);
+    }
+  } catch {
+    // Если на бэкенде роут /rooms/public перекрыт /{room_code}, мягко показываем подсказку без ошибки
+    state.rooms = [];
+    host.innerHTML = renderPublicRoomsMarkup([], 'unavailable');
+  }
+}
+
 function go(page, updateHash = true) {
+  stopLobbyPolling();
   state.currentPage = page;
   saveActiveSession();
   if (updateHash && window.location.hash !== `#${page}`) {
@@ -118,7 +211,6 @@ async function handleStartCampaign(form) {
   state.selectedCharacterId = chosenHeroId;
 
   try {
-    sound.playClick();
     const newCampaign = await api.createCampaign(title, tone, difficulty);
     state.currentCampaign = newCampaign;
     state.campaigns = await api.getCampaigns().catch(() => state.campaigns);
@@ -127,7 +219,22 @@ async function handleStartCampaign(form) {
     state.currentRoom = newRoom;
     state.isLobbyReady = false;
     state.lobbyMessages = [];
+    state.chatMessages = [];
+    state.journalEntries = [];
+    state.pendingCheck = null;
+    state.initiativeOrder = [];
+    state.diceRoll = null;
+    state.heroCurrentHp = null;
+    state.currentSceneImage = null;
+    state.currentSceneCaption = newCampaign.name;
+    state.sceneImages = [];
+    state.activeSceneImageId = null;
+    state.activeEnemyVisual = null;
     state.sceneHistory = plot ? [{ role: 'assistant', content: plot }] : [];
+    if (plot) {
+      api.addJournalEntry(newCampaign.id, 'assistant', plot).catch(() => {});
+    }
+    saveCampaignCheckpoint(newCampaign.id);
 
     showToast('Комната создана. Можно звать спутников.', 'success');
     go('lobby');
@@ -171,7 +278,7 @@ function openCharacterCreator(existingId = null, returnPage = 'profile') {
   if (existingId) {
     const found = state.characters.find((c) => c.id === existingId);
     if (!found) return;
-    state.characterDraft = JSON.parse(JSON.stringify(found));
+    state.characterDraft = normalizeCharacter(JSON.parse(JSON.stringify(found)));
   } else {
     state.characterDraft = createEmptyDraft('knight');
   }
@@ -188,12 +295,12 @@ function handleSaveCharacter() {
     return;
   }
 
-  const normalized = {
+  const normalized = normalizeCharacter({
     ...draft,
     id: draft.id || `char_${Date.now()}`,
     name,
     description: (draft.description || '').trim(),
-  };
+  });
 
   const existingIdx = state.characters.findIndex((c) => c.id === normalized.id);
   if (existingIdx >= 0) {
@@ -364,6 +471,7 @@ async function handleRegister(form) {
 }
 
 function handleLogout() {
+  stopLobbyPolling();
   storage.removeUserCode();
   state.user = null;
   state.characters = [];
@@ -372,6 +480,21 @@ function handleLogout() {
   state.campaigns = [];
   state.currentRoom = null;
   state.currentCampaign = null;
+  state.isLobbyReady = false;
+  state.lobbyMessages = [];
+  state.sceneHistory = [];
+  state.chatMessages = [];
+  state.journalEntries = [];
+  state.pendingCheck = null;
+  state.initiativeOrder = [];
+  state.diceRoll = null;
+  state.heroCurrentHp = null;
+  state.currentSceneImage = null;
+  state.currentSceneCaption = '';
+  state.sceneImages = [];
+  state.activeSceneImageId = null;
+  state.activeEnemyVisual = null;
+  saveActiveSession();
   showToast('Вы вышли из аккаунта.', 'info');
   go('landing');
 }
@@ -402,12 +525,38 @@ async function handleChangeUsername() {
   }
 }
 
-async function handleSelectCampaign(campaignId) {
+async function handleSelectCampaign(campaignId, checkpointId = null) {
   const found = (state.campaigns || []).find((c) => String(c.id) === String(campaignId));
   if (!found) return;
   state.currentCampaign = found;
+  const restored = restoreCampaignCheckpoint(found.id, checkpointId);
+  if (restored) {
+    persistCharacters();
+  } else {
+    // Если локального кэша нет (другой браузер / очищен кэш) — подгружаем журнал кампании с сервера
+    try {
+      const details = await api.getCampaignDetails(found.id);
+      const entries = details?.journal?.entries || [];
+      if (entries.length > 0) {
+        state.sceneHistory = entries.map((m) => ({
+          role: m.role,
+          content: m.content,
+          time: m.timestamp
+            ? new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            : '',
+        }));
+      }
+    } catch {
+      // ignore if campaign journal is empty
+    }
+  }
   try {
     state.currentRoom = await api.createRoom(true, found.name);
+    state.isLobbyReady = false;
+    state.lobbyMessages = [];
+    if (restored) {
+      showToast(`Чекпоинт «${restored.label || found.name}» загружен.`, 'success');
+    }
     go('lobby');
   } catch (error) {
     showToast(`${t('error')}: ${error.message}`, 'error');
@@ -418,6 +567,7 @@ async function handleDeleteCampaign(campaignId) {
   if (!confirm('Удалить выбранную кампанию?')) return;
   try {
     await api.deleteCampaign(campaignId);
+    deleteCampaignCheckpoint(campaignId);
     state.campaigns = await api.getCampaigns();
     showToast('Кампания удалена.', 'info');
     render();
@@ -547,7 +697,6 @@ function bindEvents() {
         const plotEl = qs('#campaignPlot');
         if (titleEl) titleEl.value = btn.dataset.tplTitle || '';
         if (plotEl) plotEl.value = btn.dataset.tplPlot || '';
-        sound.playClick();
       });
     });
 
@@ -585,12 +734,28 @@ function bindEvents() {
       }
     });
   }
+  on('refreshPublicRoomsBtn', 'click', () => loadPublicRooms(true));
+  if (state.currentPage === 'join-room') {
+    loadPublicRooms(false);
+  }
 
   // Сохранённые кампании
   on('toNewGame', 'click', () => go('new-game'));
   on('toNewGameTop', 'click', () => go('new-game'));
   document.querySelectorAll('[data-action="select-campaign"]').forEach((btn) => {
     btn.addEventListener('click', () => handleSelectCampaign(btn.dataset.id));
+  });
+  document.querySelectorAll('[data-action="open-checkpoints"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.id;
+      const name = btn.dataset.name || '';
+      openCheckpointsModal(id, {
+        campaignName: name,
+        canCreate: false,
+        onRollback: (cpId) => handleSelectCampaign(id, cpId),
+        onListChange: () => render(false),
+      });
+    });
   });
   document.querySelectorAll('[data-action="delete-campaign"]').forEach((btn) => {
     btn.addEventListener('click', () => handleDeleteCampaign(btn.dataset.id));
@@ -602,16 +767,32 @@ function bindEvents() {
     if (!code) return;
     try {
       await navigator.clipboard.writeText(code);
-      sound.playClick();
       showToast(`Код комнаты ${code} скопирован.`, 'success');
     } catch {
       showToast(`Код комнаты: ${code}`, 'info');
     }
   });
 
+  on('lobbyTone', 'change', (e) => {
+    if (state.currentCampaign) {
+      state.currentCampaign.tone = e.target.value;
+      const badge = qs('#lobbyToneTag');
+      if (badge) badge.textContent = t(e.target.value);
+      saveActiveSession();
+    }
+  });
+
+  on('lobbyDifficulty', 'change', (e) => {
+    if (state.currentCampaign) {
+      state.currentCampaign.difficulty = e.target.value;
+      const badge = qs('#lobbyDiffTag');
+      if (badge) badge.textContent = t(e.target.value);
+      saveActiveSession();
+    }
+  });
+
   on('toggleReady', 'click', () => {
     state.isLobbyReady = !state.isLobbyReady;
-    sound.playClick();
 
     const btn = qs('#toggleReady');
     if (btn) {
@@ -619,13 +800,22 @@ function bindEvents() {
       btn.className = `${state.isLobbyReady ? 'btn-ember' : 'btn-iron'} w-full`;
     }
 
+    const host = qs('#lobbyPlayersHost');
+    if (host) host.innerHTML = renderLobbyPlayersMarkup();
+
     const startBtn = qs('#startGame');
     if (startBtn) {
       startBtn.disabled = !state.isLobbyReady;
       startBtn.classList.toggle('opacity-45', !state.isLobbyReady);
       startBtn.classList.toggle('cursor-not-allowed', !state.isLobbyReady);
     }
+    saveActiveSession();
   });
+
+  on('refreshLobbyBtn', 'click', () => pollLobbyRoom(true));
+  if (state.currentPage === 'lobby') {
+    startLobbyPolling();
+  }
 
   on('leave', 'click', () => {
     state.isLobbyReady = false;
@@ -635,14 +825,19 @@ function bindEvents() {
 
   on('startGame', 'click', () => {
     if (!state.isLobbyReady) return;
-    const activeHero = (state.characters || []).find((c) => c.id === state.selectedCharacterId);
-    state.heroCurrentHp = activeHero ? computeMaxHp(activeHero.classId, activeHero.stats?.constitution) : 20;
-    state.journalEntries = [
-      {
-        title: `${t('campaignStart')}: ${state.currentRoom?.name || state.currentCampaign?.name || 'Поход'}`,
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      },
-    ];
+    const activeHero = getActiveHero();
+    if (state.heroCurrentHp === null) {
+      state.heroCurrentHp = activeHero ? computeMaxHp(activeHero.classId, activeHero.stats) : 20;
+    }
+    if (!state.journalEntries || state.journalEntries.length === 0) {
+      state.journalEntries = [
+        {
+          title: `${t('campaignStart')}: ${state.currentRoom?.name || state.currentCampaign?.name || 'Поход'}`,
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ];
+    }
+    saveCampaignCheckpoint(state.currentCampaign?.id, { isAuto: true });
     sound.playChime();
     go('game');
   });
@@ -682,11 +877,22 @@ function bindEvents() {
   }
 
   // Игровой экран (точечные обновления без перерисовки всей страницы)
+  const bindInlineSceneImages = () => {
+    const sb = qs('#sceneBox');
+    if (!sb) return;
+    sb.querySelectorAll('[data-scene-inline-img]').forEach((img) => {
+      img.addEventListener('click', () => {
+        openImageLightbox(img.dataset.sceneInlineImg, state.currentSceneCaption || 'Иллюстрация сцены');
+      });
+    });
+  };
+
   const updateGamePanels = () => {
     const sb = qs('#sceneBox');
     if (sb) {
       sb.innerHTML = renderSceneHistoryMarkup();
       sb.scrollTop = sb.scrollHeight;
+      bindInlineSceneImages();
     }
     const cb = qs('#chatBox');
     if (cb) {
@@ -700,20 +906,44 @@ function bindEvents() {
     }
     const jb = qs('#journalBox');
     if (jb) jb.innerHTML = renderJournalMarkup();
-    const imgEl = qs('#sceneImgEl');
-    if (imgEl) {
-      const nextSrc = getCurrentSceneImage();
-      if (imgEl.getAttribute('src') !== nextSrc) imgEl.setAttribute('src', nextSrc);
-    }
-    // Синхронизация HP от ответов Мастера
-    const activeHero = (state.characters || []).find((c) => c.id === state.selectedCharacterId);
+    updateSceneImageHost();
+    // Синхронизация HP, инвентаря, инициативы и счётчика чекпоинтов
+    const activeHero = getActiveHero();
     if (activeHero && state.heroCurrentHp !== null) {
-      const maxHp = computeMaxHp(activeHero.classId, activeHero.stats?.constitution);
+      const maxHp = computeMaxHp(activeHero.classId, activeHero.stats);
       const clamped = Math.max(0, Math.min(maxHp, state.heroCurrentHp));
       const txt = qs('#heroHpText');
       const bar = qs('#heroHpBar');
       if (txt) txt.textContent = `${clamped} / ${maxHp} HP`;
       if (bar) bar.style.width = `${Math.round((clamped / maxHp) * 100)}%`;
+    }
+    const invHost = qs('#heroInventoryList');
+    if (invHost) invHost.innerHTML = renderHeroInventoryMarkup(activeHero);
+
+    const initHost = qs('#initiativeHost');
+    if (initHost) initHost.innerHTML = renderInitiative();
+
+    const cpBadge = qs('#checkpointsCountBadge');
+    if (cpBadge && state.currentCampaign?.id) {
+      cpBadge.textContent = String(listCampaignCheckpoints(state.currentCampaign.id).length);
+    }
+
+    // Блокировка ввода на время ожидания ответа Мастера
+    const busy = Boolean(state.isRolling);
+    const inputEl = qs('#gameInput');
+    const sendBtn = qs('#gameSend');
+    if (inputEl) inputEl.disabled = busy;
+    if (sendBtn) {
+      sendBtn.disabled = busy;
+      sendBtn.classList.toggle('opacity-50', busy);
+      sendBtn.classList.toggle('cursor-not-allowed', busy);
+    }
+    document.querySelectorAll('[data-quick]').forEach((b) => {
+      b.disabled = busy;
+      b.classList.toggle('opacity-50', busy);
+    });
+    if (!busy && inputEl && document.activeElement === document.body) {
+      inputEl.focus();
     }
   };
 
@@ -721,10 +951,11 @@ function bindEvents() {
     const btn = qs('#rollPendingCheckBtn');
     if (!btn) return;
     btn.addEventListener('click', () => {
+      if (state.isRolling) return;
       const sides = Number(btn.dataset.pendingSides) || 20;
-      state.pendingCheck = null;
-      sound.playClick();
-      rollDice(sides, updateGamePanels);
+      const checkCtx = state.pendingCheck ? { ...state.pendingCheck } : { sides, reason: 'Проверка Мастера', dc: null };
+      sound.playDice();
+      rollDice(sides, updateGamePanels, false, checkCtx);
     });
   };
   bindPendingRollBtn();
@@ -736,14 +967,33 @@ function bindEvents() {
 
   on('backToLobby', 'click', () => go('lobby'));
   on('openSettings', 'click', () => openSettingsModal(render));
-  on('openSceneLightbox', 'click', () => {
-    openImageLightbox(getCurrentSceneImage(), state.currentSceneCaption || 'Иллюстрация сцены');
-  });
+  if (state.currentPage === 'game') {
+    bindSceneImageEvents(qs('#sceneImageHost') || document);
+    bindInlineSceneImages();
+
+    // Мобильное переключение вкладок игры (Сцена / Герой / Чат и кубы)
+    const tabBtns = document.querySelectorAll('[data-game-tab]');
+    const panels = document.querySelectorAll('[data-game-panel]');
+    if (tabBtns.length > 0 && panels.length > 0) {
+      tabBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const activeTab = btn.dataset.gameTab;
+          tabBtns.forEach((b) => {
+            const isSel = b.dataset.gameTab === activeTab;
+            b.className = `${isSel ? 'btn-ember' : 'btn-iron'} !py-1.5 !px-2 !text-[11px]`;
+          });
+          panels.forEach((p) => {
+            const isMatch = p.dataset.gamePanel === activeTab;
+            p.classList.toggle('hidden', !isMatch);
+          });
+        });
+      });
+    }
+  }
 
   on('gameBonfireSound', 'click', () => {
     sound.setVolumes(state.ambienceVolume, state.sfxVolume);
     state.ambienceEnabled = sound.toggleBonfire();
-    sound.playClick();
     const btn = qs('#gameBonfireSound');
     if (btn) {
       btn.innerHTML = state.ambienceEnabled
@@ -755,9 +1005,48 @@ function bindEvents() {
   on('saveCheckpointBtn', 'click', () => {
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     state.journalEntries.unshift({ title: 'Чекпоинт у костра сохранён', time });
+    saveActiveSession();
+    saveCampaignCheckpoint(state.currentCampaign?.id, { isAuto: false });
+    if (state.currentCampaign?.id) {
+      api.saveServerCheckpoint(state.currentCampaign.id).catch(() => {});
+    }
     sound.playChime();
-    showToast('Чекпоинт сохранён в журнале.', 'success');
+    showToast('Ручной чекпоинт сохранён.', 'success');
     updateGamePanels();
+  });
+
+  on('openCheckpointsBtn', 'click', () => {
+    const campId = state.currentCampaign?.id;
+    if (!campId) {
+      showToast('Активная кампания не найдена.', 'error');
+      return;
+    }
+    openCheckpointsModal(campId, {
+      campaignName: state.currentCampaign?.name || '',
+      canCreate: true,
+      onCreate: (label) => {
+        const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        state.journalEntries.unshift({ title: label ? `Чекпоинт: ${label}` : 'Чекпоинт у костра сохранён', time });
+        saveCampaignCheckpoint(campId, { isAuto: false, label });
+        api.saveServerCheckpoint(campId).catch(() => {});
+        saveActiveSession();
+        sound.playConfirm();
+        showToast('Чекпоинт сохранён.', 'success');
+        updateGamePanels();
+      },
+      onRollback: (cpId) => {
+        const restored = restoreCampaignCheckpoint(campId, cpId);
+        if (!restored) return;
+        persistCharacters();
+        sound.playConfirm();
+        showToast(`Откат к «${restored.label || 'чекпоинту'}» выполнен.`, 'success');
+        updateGamePanels();
+      },
+      onListChange: () => {
+        const cpBadge = qs('#checkpointsCountBadge');
+        if (cpBadge) cpBadge.textContent = String(listCampaignCheckpoints(campId).length);
+      },
+    });
   });
 
   const gi = qs('#gameInput');
@@ -811,7 +1100,6 @@ function bindEvents() {
   on('navBonfireSound', 'click', () => {
     sound.setVolumes(state.ambienceVolume, state.sfxVolume);
     state.ambienceEnabled = sound.toggleBonfire();
-    sound.playClick();
     const btn = qs('#navBonfireSound');
     if (btn) {
       btn.textContent = state.ambienceEnabled ? '🔊' : '🔇';
@@ -823,7 +1111,6 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       state.heroScene = btn.dataset.heroScene;
       saveScenePreference();
-      sound.playClick();
 
       // Точечное обновление активной карточки и фона настроек без перерисовки страницы
       const sceneObj = HERO_SCENES.find((s) => s.id === state.heroScene) || HERO_SCENES[0];
@@ -850,7 +1137,9 @@ function bindEvents() {
     r.addEventListener('change', (e) => {
       state.language = e.target.value;
       saveLanguagePreference();
-      sound.playClick();
+      if (state.user) {
+        api.updateUserSettings(state.theme, state.language).catch(() => {});
+      }
       render();
     });
   });
@@ -874,7 +1163,6 @@ function bindEvents() {
   on('toggleBonfireAudio', 'click', () => {
     sound.setVolumes(state.ambienceVolume, state.sfxVolume);
     state.ambienceEnabled = sound.toggleBonfire();
-    sound.playClick();
     const btn = qs('#toggleBonfireAudio');
     if (btn) btn.textContent = state.ambienceEnabled ? t('bonfireOn') : t('bonfireOff');
   });
@@ -956,7 +1244,17 @@ function bindEvents() {
   on('openCreateCharacter', 'click', () => openCharacterCreator());
   on('createFirstCharacter', 'click', () => openCharacterCreator());
 
-  // Профиль: точечное переключение героя и живой инвентарь без перерисовки всей страницы
+  // Просмотр 4 карточек героя (Раса / Класс / Черта / Способность) в лайтбоксе
+  const bindSlotLightbox = (rootEl) => {
+    if (!rootEl) return;
+    rootEl.querySelectorAll('[data-slot-lightbox-src]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        openImageLightbox(btn.dataset.slotLightboxSrc, btn.dataset.slotLightboxTitle || 'Карточка героя');
+      });
+    });
+  };
+
+  // Профиль: точечное переключение героя без перерисовки всей страницы
   const bindProfileSheetEvents = () => {
     const host = qs('#profileSheetHost');
     if (!host) return;
@@ -971,45 +1269,7 @@ function bindEvents() {
       btn.addEventListener('click', () => handleDeleteCharacter(btn.dataset.charDelete));
     });
 
-    host.querySelectorAll('[data-inv-toggle]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const idx = Number(btn.dataset.invToggle);
-        if (activeChar.inventory && activeChar.inventory[idx]) {
-          activeChar.inventory[idx].equipped = !activeChar.inventory[idx].equipped;
-          persistCharacters();
-          sound.playClick();
-          updateProfileSheetOnly();
-        }
-      });
-    });
-
-    host.querySelectorAll('[data-inv-remove]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const idx = Number(btn.dataset.invRemove);
-        if (activeChar.inventory) {
-          activeChar.inventory.splice(idx, 1);
-          persistCharacters();
-          sound.playClick();
-          updateProfileSheetOnly();
-        }
-      });
-    });
-
-    const quickInvForm = host.querySelector('#quickInvForm');
-    if (quickInvForm) {
-      quickInvForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const input = host.querySelector('#quickInvInput');
-        const itemName = input ? input.value.trim() : '';
-        if (!itemName) return;
-        if (!activeChar.inventory) activeChar.inventory = [];
-        activeChar.inventory.push({ name: itemName, equipped: false });
-        persistCharacters();
-        sound.playClick();
-        updateProfileSheetOnly();
-        host.querySelector('#quickInvInput')?.focus();
-      });
-    }
+    bindSlotLightbox(host);
   };
 
   const updateProfileSheetOnly = () => {
@@ -1024,7 +1284,6 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       state.selectedCharacterId = btn.dataset.charSelect;
       saveActiveSession();
-      sound.playClick();
       document.querySelectorAll('[data-char-select]').forEach((card) => {
         card.classList.toggle('hero-roster-card--active', card.dataset.charSelect === state.selectedCharacterId);
       });
@@ -1052,17 +1311,25 @@ function bindEvents() {
       saveActiveSession();
     };
 
+    const refreshDraftSlots = () => {
+      const host = qs('#draftSlotsHost');
+      if (!host) return;
+      host.innerHTML = renderCharacterSlotsMarkup(draft);
+      bindSlotLightbox(host);
+      saveActiveSession();
+    };
+
     const bindDraftStats = () => {
       const host = qs('#draftStatsHost');
       if (!host) return;
+      const base = getBaseStatsForClass(draft.classId);
 
       host.querySelectorAll('[data-stat-inc]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const key = btn.dataset.statInc;
-          const used = STAT_META.reduce((sum, s) => sum + Number(draft.stats[s.key] ?? 10), 0);
-          if (used >= TOTAL_STAT_POINTS || draft.stats[key] >= 20) return;
-          draft.stats[key] += 1;
-          sound.playClick();
+          const remaining = getRemainingBonusPoints(draft.stats, draft.classId);
+          if (remaining <= 0 || (draft.stats[key] ?? base[key]) >= 20) return;
+          draft.stats[key] = (draft.stats[key] ?? base[key]) + 1;
           refreshDraftStats();
           refreshDraftTags();
         });
@@ -1071,12 +1338,27 @@ function bindEvents() {
       host.querySelectorAll('[data-stat-dec]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const key = btn.dataset.statDec;
-          if (draft.stats[key] <= 6) return;
+          const minVal = base[key] ?? 8;
+          if ((draft.stats[key] ?? minVal) <= minVal) return;
           draft.stats[key] -= 1;
-          sound.playClick();
           refreshDraftStats();
           refreshDraftTags();
         });
+      });
+
+      host.querySelector('#autoAllocateStatsBtn')?.addEventListener('click', () => {
+        draft.stats = autoAllocateStats(draft.classId);
+        sound.playConfirm();
+        showToast('Свободные очки распределены по приоритетам класса.', 'success', 2200);
+        refreshDraftStats();
+        refreshDraftTags();
+      });
+
+      host.querySelector('#resetStatsBtn')?.addEventListener('click', () => {
+        draft.stats = getBaseStatsForClass(draft.classId);
+        sound.playBack();
+        refreshDraftStats();
+        refreshDraftTags();
       });
     };
 
@@ -1088,71 +1370,10 @@ function bindEvents() {
       saveActiveSession();
     };
 
-    const bindDraftLists = () => {
-      const host = qs('#draftListsHost');
-      if (!host) return;
-
-      const addToDraftList = (inputId, listKey, isInv = false) => {
-        const inp = host.querySelector(`#${inputId}`);
-        const val = inp ? inp.value.trim() : '';
-        if (!val) return;
-        if (!draft[listKey]) draft[listKey] = [];
-        draft[listKey].push(isInv ? { name: val, equipped: false } : val);
-        sound.playClick();
-        refreshDraftLists();
-        refreshDraftTags();
-        host.querySelector(`#${inputId}`)?.focus();
-      };
-
-      host.querySelector('#draftInvAdd')?.addEventListener('click', () => addToDraftList('draftInvInput', 'inventory', true));
-      host.querySelector('#draftTraitAdd')?.addEventListener('click', () => addToDraftList('draftTraitInput', 'traits', false));
-      host.querySelector('#draftAbilityAdd')?.addEventListener('click', () => addToDraftList('draftAbilityInput', 'abilities', false));
-
-      ['draftInvInput', 'draftTraitInput', 'draftAbilityInput'].forEach((id) => {
-        const el = host.querySelector(`#${id}`);
-        if (!el) return;
-        el.addEventListener('keydown', (e) => {
-          if (e.key !== 'Enter') return;
-          e.preventDefault();
-          if (id === 'draftInvInput') addToDraftList('draftInvInput', 'inventory', true);
-          if (id === 'draftTraitInput') addToDraftList('draftTraitInput', 'traits', false);
-          if (id === 'draftAbilityInput') addToDraftList('draftAbilityInput', 'abilities', false);
-        });
-      });
-
-      host.querySelectorAll('[data-draft-remove-inv]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          draft.inventory.splice(Number(btn.dataset.draftRemoveInv), 1);
-          sound.playClick();
-          refreshDraftLists();
-          refreshDraftTags();
-        });
-      });
-
-      host.querySelectorAll('[data-draft-remove-trait]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          draft.traits.splice(Number(btn.dataset.draftRemoveTrait), 1);
-          sound.playClick();
-          refreshDraftLists();
-          refreshDraftTags();
-        });
-      });
-
-      host.querySelectorAll('[data-draft-remove-ability]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          draft.abilities.splice(Number(btn.dataset.draftRemoveAbility), 1);
-          sound.playClick();
-          refreshDraftLists();
-          refreshDraftTags();
-        });
-      });
-    };
-
     const refreshDraftLists = () => {
       const host = qs('#draftListsHost');
       if (!host) return;
       host.innerHTML = renderDraftListsMarkup(draft);
-      bindDraftLists();
       saveActiveSession();
     };
 
@@ -1202,7 +1423,6 @@ function bindEvents() {
       const raceLabel = getRaceName(draft.race);
       const classLabel = getClassName(draft.classId);
       const heroName = draft.name ? `«${draft.name}»` : 'героя';
-      sound.playClick();
       showToast(
         `Генерация портрета ${heroName} (${raceLabel}, ${classLabel}) — заглушка, скоро подключится к сервису изображений.`,
         'info',
@@ -1212,31 +1432,22 @@ function bindEvents() {
 
     on('charRace', 'change', (e) => {
       draft.race = e.target.value;
-      sound.playClick();
+      draft.traits = getFixedTraits(draft.race, draft.classId);
+      refreshDraftSlots();
+      refreshDraftLists();
       refreshDraftTags();
     });
 
     on('charClass', 'change', (e) => {
-      draft.classId = e.target.value;
-      sound.playClick();
-      refreshDraftTags();
-    });
-
-    on('applyClassPreset', 'click', () => {
-      const cls = CLASSES.find((c) => c.id === draft.classId) || CLASSES[0];
-      draft.stats = { ...cls.stats };
-      draft.inventory = cls.inventory.map((i) => ({ ...i }));
-      draft.traits = [...cls.traits];
-      draft.abilities = [...cls.abilities];
-      sound.playClick();
-      showToast(`Подставлен стартовый набор класса «${cls.name}».`, 'success');
+      applyClassAndRaceToDraft(draft, draft.race, e.target.value);
       refreshDraftStats();
+      refreshDraftSlots();
       refreshDraftLists();
       refreshDraftTags();
     });
 
     bindDraftStats();
-    bindDraftLists();
+    bindSlotLightbox(qs('#draftSlotsHost'));
   }
 }
 
@@ -1279,10 +1490,118 @@ export function render(animate = false) {
   initScrollReveal();
 }
 
+function setupGlobalUiSounds() {
+  const INTERACTIVE_SEL = [
+    'button:not(:disabled)',
+    'a[href]',
+    '.soapstone-card',
+    '.hero-roster-card',
+    '.art-frame',
+    'label.cursor-pointer',
+    'input[type="range"]',
+  ].join(', ');
+
+  const BACK_SEL = [
+    '#back',
+    '#leave',
+    '#backToLobby',
+    '#cancelCharacter',
+    '#cancelCharacterBottom',
+    '#logoutBtn',
+    '[data-close]',
+    '[data-action="delete-campaign"]',
+    '[data-char-delete]',
+    '[data-inv-remove]',
+    '[data-draft-remove-inv]',
+    '[data-draft-remove-trait]',
+    '[data-draft-remove-ability]',
+    '.lightbox-close',
+  ].join(', ');
+
+  const SELECT_SEL = [
+    '.soapstone-card',
+    '.hero-roster-card',
+    '[data-hero-scene]',
+    '[data-plot-tpl]',
+    '[data-quick]',
+    '[data-modal-scene]',
+    '[data-note-vote]',
+    '[data-inv-toggle]',
+    '.btn-ember',
+  ].join(', ');
+
+  const CUSTOM_SFX_IDS = new Set([
+    'testSfxBtn',
+    'startGame',
+    'saveCheckpointBtn',
+    'rollPendingCheckBtn',
+    'autoAllocateStatsBtn',
+    'resetStatsBtn',
+  ]);
+
+  let lastHovered = null;
+
+  // Разблокируем аудиоконтекст на первом же пользовательском действии
+  const unlockOnce = () => {
+    sound.unlock();
+  };
+  document.addEventListener('pointerdown', unlockOnce, { passive: true });
+  document.addEventListener('keydown', unlockOnce, { passive: true });
+
+  // Тихий фортепианный отклик при наведении на любой интерактивный элемент
+  document.addEventListener(
+    'pointerover',
+    (e) => {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
+      const target = e.target instanceof Element ? e.target.closest(INTERACTIVE_SEL) : null;
+      if (!target) {
+        lastHovered = null;
+        return;
+      }
+      if (target === lastHovered) return;
+      lastHovered = target;
+      sound.playHover();
+    },
+    { passive: true }
+  );
+
+  // Отклик на нажатие по всему сайту с учётом роли кнопки
+  document.addEventListener('click', (e) => {
+    const target = e.target instanceof Element ? e.target.closest(INTERACTIVE_SEL) : null;
+    if (!target) return;
+    if (target.id && CUSTOM_SFX_IDS.has(target.id)) return;
+    if (target.matches('input[type="range"]')) return;
+
+    if (target.matches(BACK_SEL)) {
+      sound.playBack();
+      return;
+    }
+    if (target.id === 'saveCharacterBtn' || target.matches('button[type="submit"]')) {
+      sound.playConfirm();
+      return;
+    }
+    if (target.matches(SELECT_SEL)) {
+      sound.playSelect();
+      return;
+    }
+    sound.playClick();
+  });
+
+  // Выбор пунктов в выпадающих списках и радио-переключателях
+  document.addEventListener('change', (e) => {
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    if (target.matches('select, input[type="radio"], input[type="checkbox"]')) {
+      sound.playSelect();
+    }
+  });
+}
+
 async function init() {
   loadSavedPreferences();
   loadActiveSession();
   sound.setVolumes(state.ambienceVolume, state.sfxVolume);
+  setupGlobalUiSounds();
 
   const userCode = storage.getUserCode();
   if (userCode) {
@@ -1290,6 +1609,7 @@ async function init() {
       state.user = await api.getMe();
       state.campaigns = await api.getCampaigns();
       syncUserCharacters();
+      api.updateUserSettings(state.theme, state.language).catch(() => {});
     } catch {
       storage.removeUserCode();
       state.user = null;

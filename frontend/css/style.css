@@ -892,3 +892,31 @@ body {
     transform: translateY(0);
   }
 }
+
+/* Адаптив под мобильные и планшеты */
+@media (max-width: 640px) {
+  .btn-ember,
+  .btn-iron {
+    padding: 0.7rem 1.25rem;
+    font-size: 0.76rem;
+    letter-spacing: 0.1em;
+  }
+
+  .ds-nav-link {
+    font-size: 0.72rem;
+    letter-spacing: 0.1em;
+  }
+
+  #toast-root {
+    left: 1rem;
+    right: 1rem;
+    bottom: 1rem;
+    max-width: none;
+  }
+
+  .ds-msg-medallion {
+    width: 3.5rem;
+    height: 3.5rem;
+    font-size: 1.25rem;
+  }
+}

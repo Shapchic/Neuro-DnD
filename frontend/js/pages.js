@@ -1,8 +1,9 @@
-import { state } from './state.js';
+import { state, getCampaignCheckpointMeta, listCampaignCheckpoints } from './state.js';
 import { t, HERO_SCENES } from './i18n.js';
 import {
   renderPlayers,
   renderInitiative,
+  renderHeroInventoryMarkup,
   renderSceneHistoryMarkup,
   renderChatMessagesMarkup,
   renderDiceResultMarkup,
@@ -13,11 +14,17 @@ import {
   RACES,
   CLASSES,
   STAT_META,
-  TOTAL_STAT_POINTS,
+  BONUS_STAT_POINTS,
   computeMaxHp,
   buildCharacterTags,
   getRaceName,
   getClassName,
+  getBaseStatsForClass,
+  getRemainingBonusPoints,
+  getCharacterCardSlots,
+  normalizeCharacter,
+  getStatLabel,
+  getStatShort,
 } from './characters.js';
 
 function escapeHtml(str) {
@@ -225,31 +232,53 @@ export function renderTutorialNotesMarkup() {
     : renderNoteBox(TUTORIAL_NOTES[activeIdx], activeIdx);
 }
 
-export function renderProfileSheetMarkup(char) {
-  if (!char) return '';
-  const thumbs = [
-    '/assets/art/menu_adventure.jpg',
-    '/assets/art/menu_campfire.jpg',
-    '/assets/art/menu_chronicles.jpg',
-    '/assets/art/menu_profile.jpg',
-  ];
+export function renderCharacterSlotsMarkup(rawChar) {
+  const slots = getCharacterCardSlots(rawChar);
+  return `
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      ${slots
+        .map(
+          (slot) => `
+        <button
+          type="button"
+          data-slot-lightbox-src="${escapeHtml(slot.image)}"
+          data-slot-lightbox-title="${escapeHtml(`${slot.kind}: ${slot.title}`)}"
+          class="rpg-thumb group relative aspect-square overflow-hidden text-left cursor-pointer border border-[#c88b3a]/30 hover:border-[#c88b3a]/80 transition-colors"
+        >
+          <img src="${escapeHtml(slot.image)}" alt="${escapeHtml(slot.title)}" class="w-full h-full object-cover pixel-art group-hover:scale-105 transition-transform duration-300" />
+          <div class="absolute inset-0 bg-gradient-to-t from-[#0b0d10]/95 via-[#0b0d10]/20 to-transparent"></div>
+          <div class="absolute top-2 left-2 px-1.5 py-0.5 bg-[#0b0d10]/85 border border-[#c88b3a]/35 font-display text-[9px] uppercase tracking-[0.14em] text-[#ffcf7a]">
+            ${escapeHtml(slot.kind)}
+          </div>
+          <div class="absolute bottom-2 inset-x-2">
+            <div class="font-display text-[11px] leading-tight text-[#f3ead8] truncate drop-shadow">${escapeHtml(slot.title)}</div>
+          </div>
+        </button>`
+        )
+        .join('')}
+    </div>`;
+}
+
+export function renderProfileSheetMarkup(rawChar) {
+  if (!rawChar) return '';
+  const char = normalizeCharacter(rawChar);
 
   const charAvatar = char.avatarUrl
     ? `<img src="${escapeHtml(char.avatarUrl)}" alt="${escapeHtml(char.name)}" class="w-36 h-36 rounded-full object-cover mx-auto border-2 border-[#c88b3a]/60 shadow-[0_0_25px_rgba(0,0,0,0.8)]">`
     : `<div class="w-36 h-36 rounded-full mx-auto border-2 border-[#c88b3a]/60 bg-gradient-to-b from-[#231d17] to-[#0f1115] flex items-center justify-center font-display text-5xl text-[#e2d9c8] shadow-[0_0_25px_rgba(0,0,0,0.8)]">${escapeHtml((char.name || '?').charAt(0).toUpperCase())}</div>`;
 
-  const maxHp = computeMaxHp(char.classId, char.stats?.constitution);
+  const maxHp = computeMaxHp(char.classId, char.stats);
   const tags = buildCharacterTags(char);
   const inv = char.inventory || [];
   const traits = char.traits || [];
   const abilities = char.abilities || [];
 
   const metaRows = [
-    { key: 'Раса', val: getRaceName(char.race) },
-    { key: 'Класс', val: getClassName(char.classId) },
-    { key: 'Уровень', val: String(char.level || 1) },
-    { key: 'Здоровье', val: `${maxHp} HP` },
-    { key: 'Предметов', val: String(inv.length) },
+    { key: t('raceLabel'), val: getRaceName(char.race) },
+    { key: t('classLabel'), val: getClassName(char.classId) },
+    { key: t('levelLabel'), val: String(char.level || 1) },
+    { key: t('healthLabel'), val: `${maxHp} HP` },
+    { key: t('itemsLabel'), val: String(inv.length) },
   ];
 
   return `
@@ -280,38 +309,38 @@ export function renderProfileSheetMarkup(char) {
         </div>
 
         <div class="space-y-2 pt-6 mt-6 border-t border-[#c88b3a]/15">
-          <button data-char-edit="${escapeHtml(char.id)}" class="btn-iron w-full !py-2 !text-xs">Редактировать</button>
-          <button data-char-delete="${escapeHtml(char.id)}" class="w-full py-2 text-xs font-display uppercase tracking-[0.14em] text-[#c96a6a] border border-[#7a2828]/50 hover:bg-[#7a2828]/25 transition-colors">Удалить героя</button>
+          <button data-char-edit="${escapeHtml(char.id)}" class="btn-iron w-full !py-2 !text-xs">${t('editHero')}</button>
+          <button data-char-delete="${escapeHtml(char.id)}" class="w-full py-2 text-xs font-display uppercase tracking-[0.14em] text-[#c96a6a] border border-[#7a2828]/50 hover:bg-[#7a2828]/25 transition-colors">${t('deleteHero')}</button>
         </div>
       </aside>
 
-      <!-- Правая панель характеристик и инвентаря -->
+      <!-- Правая панель характеристик и снаряжения -->
       <div class="lg:col-span-9 p-6 sm:p-8 space-y-7 relative">
         <div class="grid md:grid-cols-12 gap-8">
-          <div class="md:col-span-7">
+          <div class="md:col-span-6">
             <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2 mb-4">
-              <h4 class="font-display text-xl text-[#9cb3a6] uppercase tracking-[0.16em]">Сведения</h4>
+              <h4 class="font-display text-xl text-[#9cb3a6] uppercase tracking-[0.16em]">${t('heroDetails')}</h4>
               <span class="text-[#c88b3a] text-sm">✦</span>
             </div>
             ${
               char.description
                 ? `<p class="font-lore text-lg text-[#cfc7b8] leading-relaxed whitespace-pre-line">${escapeHtml(char.description)}</p>`
-                : `<p class="font-lore italic text-base text-[#7f786d]">Описание героя пока не заполнено. Нажми «Редактировать», чтобы вписать его историю.</p>`
+                : `<p class="font-lore italic text-base text-[#7f786d]">${t('heroEmptyDesc')}</p>`
             }
           </div>
 
-          <div class="md:col-span-5">
+          <div class="md:col-span-6">
             <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2 mb-4">
-              <h4 class="font-display text-xl text-[#9cb3a6] uppercase tracking-[0.16em]">Параметры</h4>
+              <h4 class="font-display text-xl text-[#9cb3a6] uppercase tracking-[0.16em]">${t('heroStats')}</h4>
               <span class="text-[#c88b3a] text-xs font-display">HP ${maxHp}</span>
             </div>
-            <div class="space-y-2.5">
+            <div class="space-y-2">
               ${STAT_META.map((st) => {
                 const val = Number(char.stats?.[st.key] ?? 10);
                 const pct = Math.min(100, Math.round((val / 20) * 100));
                 return `
                   <div class="grid grid-cols-12 items-center gap-2">
-                    <span class="col-span-5 text-[11px] uppercase tracking-[0.1em] text-[#b4ab9c]">${st.label}</span>
+                    <span class="col-span-5 text-[11px] uppercase tracking-[0.08em] text-[#b4ab9c] truncate">${escapeHtml(getStatLabel(st))}</span>
                     <div class="col-span-5 rpg-stat-track">
                       <div class="rpg-stat-fill" style="width:${pct}%"></div>
                     </div>
@@ -326,51 +355,36 @@ export function renderProfileSheetMarkup(char) {
           ${tags.map((kw) => `<span class="rpg-tag">${escapeHtml(kw)}</span>`).join('')}
         </div>
 
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          ${thumbs
-            .map(
-              (src) => `
-            <div class="rpg-thumb aspect-[16/10]">
-              <img src="${src}" alt="Локация" class="w-full h-full object-cover pixel-art" />
-            </div>`
-            )
-            .join('')}
-        </div>
+        <!-- 4 тематические карты персонажа: Раса, Класс, Черта, Способность -->
+        ${renderCharacterSlotsMarkup(char)}
 
         <div class="grid sm:grid-cols-3 gap-6 pt-3 border-t border-[#c88b3a]/15">
           <div>
-            <div class="flex items-center justify-between mb-3">
-              <h4 class="font-display text-base text-[#9cb3a6] uppercase tracking-[0.14em]">Инвентарь</h4>
-              <span class="text-[#c88b3a] text-xs" title="◆ экипировано / ◇ в рюкзаке">⚔</span>
+            <div class="flex items-center justify-between mb-2">
+              <h4 class="font-display text-base text-[#9cb3a6] uppercase tracking-[0.14em]">${t('inventory')}</h4>
+              <span class="text-[10px] uppercase tracking-wider text-[#8b8579]">${t('masterLabel')}</span>
             </div>
-            <ul class="space-y-1.5 text-sm text-[#c8c0b1] mb-3">
+            <ul class="space-y-1.5 text-sm text-[#c8c0b1]">
               ${
                 inv.length > 0
                   ? inv
                       .map(
-                        (item, idx) => `
-                    <li class="flex items-center justify-between gap-2 group">
-                      <button type="button" data-inv-toggle="${idx}" class="text-left flex items-center gap-2 hover:text-[#f3ead8] truncate" title="Переключить экипировку">
-                        <span class="${item.equipped ? 'text-[#c88b3a]' : 'text-[#7c8c84]'}">${item.equipped ? '◆' : '◇'}</span>
-                        <span class="truncate">${escapeHtml(item.name)}</span>
-                      </button>
-                      <button type="button" data-inv-remove="${idx}" class="text-[#7c7469] hover:text-[#d96b6b] text-xs px-1 opacity-70 group-hover:opacity-100" title="Убрать">&times;</button>
+                        (item) => `
+                    <li class="flex items-center gap-2 truncate">
+                      <span class="${item.equipped ? 'text-[#c88b3a]' : 'text-[#7c8c84]'}">${item.equipped ? '◆' : '◇'}</span>
+                      <span class="truncate">${escapeHtml(item.name)}</span>
                     </li>`
                       )
                       .join('')
-                  : `<li class="text-xs italic text-[#7f786d]">Рюкзак пуст</li>`
+                  : `<li class="text-xs italic text-[#7f786d]">${t('backpackEmpty')}</li>`
               }
             </ul>
-            <form id="quickInvForm" class="flex gap-1.5">
-              <input id="quickInvInput" type="text" placeholder="+ Предмет..." class="ds-input !py-1.5 !px-2.5 !text-xs" />
-              <button type="submit" class="btn-iron !py-1.5 !px-2.5 !text-xs">+</button>
-            </form>
           </div>
 
           <div>
-            <div class="flex items-center justify-between mb-3">
-              <h4 class="font-display text-base text-[#9cb3a6] uppercase tracking-[0.14em]">Черты</h4>
-              <span class="text-[#c88b3a] text-xs">✦</span>
+            <div class="flex items-center justify-between mb-2">
+              <h4 class="font-display text-base text-[#9cb3a6] uppercase tracking-[0.14em]">${t('traits')}</h4>
+              <span class="text-[10px] uppercase tracking-wider text-[#8b8579]">${t('fixedShort')}</span>
             </div>
             <ul class="space-y-1.5 text-sm text-[#c8c0b1]">
               ${
@@ -378,18 +392,18 @@ export function renderProfileSheetMarkup(char) {
                   ? traits
                       .map(
                         (tr, i) => `
-                    <li><span class="${i % 2 === 0 ? 'text-[#c88b3a]' : 'text-[#9cb3a6]'} mr-2">${i % 2 === 0 ? '◆' : '◇'}</span>${escapeHtml(tr)}</li>`
+                    <li><span class="${i === 0 ? 'text-[#c88b3a]' : 'text-[#9cb3a6]'} mr-2">${i === 0 ? '◆' : '◇'}</span>${escapeHtml(tr)}</li>`
                       )
                       .join('')
-                  : `<li class="text-xs italic text-[#7f786d]">Черты не указаны</li>`
+                  : `<li class="text-xs italic text-[#7f786d]">—</li>`
               }
             </ul>
           </div>
 
           <div>
-            <div class="flex items-center justify-between mb-3">
-              <h4 class="font-display text-base text-[#9cb3a6] uppercase tracking-[0.14em]">Способности</h4>
-              <span class="text-[#c88b3a] text-xs">⚡</span>
+            <div class="flex items-center justify-between mb-2">
+              <h4 class="font-display text-base text-[#9cb3a6] uppercase tracking-[0.14em]">${t('abilities')}</h4>
+              <span class="text-[10px] uppercase tracking-wider text-[#8b8579]">${t('masterLabel')}</span>
             </div>
             <ul class="space-y-1.5 text-sm text-[#c8c0b1]">
               ${
@@ -397,10 +411,10 @@ export function renderProfileSheetMarkup(char) {
                   ? abilities
                       .map(
                         (ab, i) => `
-                    <li><span class="${i % 2 === 0 ? 'text-[#c88b3a]' : 'text-[#9cb3a6]'} mr-2">${i % 2 === 0 ? '◆' : '◇'}</span>${escapeHtml(ab)}</li>`
+                    <li><span class="${i === 0 ? 'text-[#c88b3a]' : 'text-[#9cb3a6]'} mr-2">${i === 0 ? '◆' : '◇'}</span>${escapeHtml(typeof ab === 'string' ? ab : ab.name)}</li>`
                       )
                       .join('')
-                  : `<li class="text-xs italic text-[#7f786d]">Способности не указаны</li>`
+                  : `<li class="text-xs italic text-[#7f786d]">—</li>`
               }
             </ul>
           </div>
@@ -419,46 +433,58 @@ export function renderDraftAvatarMarkup(draft) {
 }
 
 export function renderDraftTagsMarkup(draft) {
-  const maxHp = computeMaxHp(draft.classId, draft.stats?.constitution);
+  const maxHp = computeMaxHp(draft.classId, draft.stats);
   const liveTags = buildCharacterTags(draft);
   return `
     <div class="flex items-center justify-between">
-      <span class="font-display text-xs uppercase tracking-[0.18em] text-[#c88b3a]">Теги героя</span>
+      <span class="font-display text-xs uppercase tracking-[0.18em] text-[#c88b3a]">${t('heroTags')}</span>
       <span class="text-xs font-mono text-[#9cb3a6]">HP: ${maxHp}</span>
     </div>
-    <p class="text-xs text-[#8b8579]">Формируются автоматически из расы, класса, ключевых характеристик и черт.</p>
+    <p class="text-xs text-[#8b8579]">${t('heroTagsDesc')}</p>
     <div class="flex flex-wrap gap-2">
       ${liveTags.map((tag) => `<span class="rpg-tag">${escapeHtml(tag)}</span>`).join('')}
     </div>`;
 }
 
 export function renderDraftStatsMarkup(draft) {
-  const usedPoints = STAT_META.reduce((sum, s) => sum + Number(draft.stats?.[s.key] ?? 10), 0);
-  const remainingPoints = TOTAL_STAT_POINTS - usedPoints;
+  const base = getBaseStatsForClass(draft.classId);
+  const remainingPoints = getRemainingBonusPoints(draft.stats, draft.classId);
   return `
-    <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2">
-      <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#9cb3a6]">Характеристики</h3>
-      <div class="text-xs font-mono ${remainingPoints < 0 ? 'text-[#d96b6b]' : 'text-[#c88b3a]'}">
-        Очков осталось: <span class="font-bold text-sm">${remainingPoints}</span>
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#c88b3a]/20 pb-3">
+      <div>
+        <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#9cb3a6]">${t('classStatsTitle')}</h3>
+        <p class="text-[11px] text-[#8b8579] mt-0.5">${t('classStatsSub')}</p>
+      </div>
+      <div class="flex items-center gap-2 flex-wrap">
+        <div class="text-xs font-mono ${remainingPoints === 0 ? 'text-[#9cb3a6]' : 'text-[#ffcf7a]'} mr-1">
+          ${t('freePointsLabel')}: <span class="font-bold text-sm">${remainingPoints}</span> / ${BONUS_STAT_POINTS}
+        </div>
+        <button type="button" id="autoAllocateStatsBtn" class="btn-ember !py-1.5 !px-3 !text-[11px]">${t('autoAllocate')}</button>
+        <button type="button" id="resetStatsBtn" class="btn-iron !py-1.5 !px-3 !text-[11px]">${t('resetPoints')}</button>
       </div>
     </div>
 
-    <div class="grid sm:grid-cols-2 gap-4">
+    <div class="grid sm:grid-cols-2 gap-3.5">
       ${STAT_META.map((st) => {
-        const val = Number(draft.stats?.[st.key] ?? 10);
+        const minVal = base[st.key] ?? 8;
+        const val = Math.max(minVal, Number(draft.stats?.[st.key] ?? minVal));
+        const bonusAdded = val - minVal;
         const pct = Math.min(100, Math.round((val / 20) * 100));
         return `
-          <div class="p-3 bg-[#0e1014]/90 border border-[#c88b3a]/15 space-y-2">
-            <div class="flex items-center justify-between">
-              <span class="text-xs uppercase tracking-[0.12em] text-[#cfc7b8]">${st.label}</span>
-              <div class="flex items-center gap-2">
-                <button type="button" data-stat-dec="${st.key}" class="stat-step-btn" ${val <= 6 ? 'disabled' : ''}>&minus;</button>
+          <div class="p-3 bg-[#0e1014]/90 border ${bonusAdded > 0 ? 'border-[#c88b3a]/45' : 'border-[#c88b3a]/15'} space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <span class="text-xs uppercase tracking-[0.1em] text-[#cfc7b8]">${escapeHtml(getStatLabel(st))}</span>
+                ${bonusAdded > 0 ? `<span class="text-[10px] font-mono text-[#ffcf7a] ml-1.5">+${bonusAdded}</span>` : `<span class="text-[10px] font-mono text-[#6d675e] ml-1.5">${t('baseLabel')} ${minVal}</span>`}
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button type="button" data-stat-dec="${st.key}" class="stat-step-btn" ${val <= minVal ? 'disabled' : ''}>&minus;</button>
                 <span class="w-6 text-center font-mono text-sm text-[#f3ead8]">${val}</span>
                 <button type="button" data-stat-inc="${st.key}" class="stat-step-btn" ${val >= 20 || remainingPoints <= 0 ? 'disabled' : ''}>+</button>
               </div>
             </div>
             <div class="rpg-stat-track">
-              <div class="h-full bg-gradient-to-r from-[#6e7f77] to-[#9cb3a6] transition-all duration-200" style="width:${pct}%"></div>
+              <div class="h-full bg-gradient-to-r from-[#6e7f77] to-[#c88b3a] transition-all duration-200" style="width:${pct}%"></div>
             </div>
           </div>`;
       }).join('')}
@@ -466,63 +492,147 @@ export function renderDraftStatsMarkup(draft) {
 }
 
 export function renderDraftListsMarkup(draft) {
+  const norm = normalizeCharacter(draft);
   return `
+    <div class="md:col-span-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#c88b3a]/20 pb-2 -mb-1">
+      <span class="font-display text-xs uppercase tracking-[0.18em] text-[#c88b3a]">${t('startingKitTitle')}</span>
+      <span class="text-[11px] text-[#8b8579]">${t('startingKitNote')}</span>
+    </div>
+
     <div>
-      <h4 class="font-display text-sm uppercase tracking-[0.14em] text-[#9cb3a6] mb-3">Инвентарь</h4>
-      <ul class="space-y-1.5 text-sm text-[#c8c0b1] mb-3">
-        ${(draft.inventory || [])
+      <h4 class="font-display text-sm uppercase tracking-[0.14em] text-[#9cb3a6] mb-3">${t('inventory')}</h4>
+      <ul class="space-y-1.5 text-sm text-[#c8c0b1]">
+        ${(norm.inventory || [])
           .map(
-            (item, i) => `
-          <li class="flex items-center justify-between gap-2">
-            <span class="truncate"><span class="text-[#c88b3a] mr-1.5">◆</span>${escapeHtml(item.name)}</span>
-            <button type="button" data-draft-remove-inv="${i}" class="text-[#7c7469] hover:text-[#d96b6b] px-1">&times;</button>
+            (item) => `
+          <li class="flex items-center gap-2 truncate">
+            <span class="${item.equipped ? 'text-[#c88b3a]' : 'text-[#7c8c84]'}">${item.equipped ? '◆' : '◇'}</span>
+            <span class="truncate">${escapeHtml(item.name)}</span>
           </li>`
           )
           .join('')}
       </ul>
-      <div class="flex gap-1.5">
-        <input id="draftInvInput" type="text" placeholder="Предмет..." class="ds-input !py-1.5 !px-2.5 !text-xs" />
-        <button type="button" id="draftInvAdd" class="btn-iron !py-1.5 !px-2.5 !text-xs">+</button>
-      </div>
     </div>
 
     <div>
-      <h4 class="font-display text-sm uppercase tracking-[0.14em] text-[#9cb3a6] mb-3">Черты</h4>
-      <ul class="space-y-1.5 text-sm text-[#c8c0b1] mb-3">
-        ${(draft.traits || [])
+      <h4 class="font-display text-sm uppercase tracking-[0.14em] text-[#9cb3a6] mb-3">${t('traits')}</h4>
+      <ul class="space-y-1.5 text-sm text-[#c8c0b1]">
+        ${(norm.traits || [])
           .map(
             (tr, i) => `
-          <li class="flex items-center justify-between gap-2">
-            <span class="truncate"><span class="text-[#9cb3a6] mr-1.5">◇</span>${escapeHtml(tr)}</span>
-            <button type="button" data-draft-remove-trait="${i}" class="text-[#7c7469] hover:text-[#d96b6b] px-1">&times;</button>
+          <li class="flex items-center gap-2">
+            <span class="${i === 0 ? 'text-[#c88b3a]' : 'text-[#9cb3a6]'}">${i === 0 ? '◆' : '◇'}</span>
+            <span>${escapeHtml(tr)}</span>
           </li>`
           )
           .join('')}
       </ul>
-      <div class="flex gap-1.5">
-        <input id="draftTraitInput" type="text" placeholder="Черта..." class="ds-input !py-1.5 !px-2.5 !text-xs" />
-        <button type="button" id="draftTraitAdd" class="btn-iron !py-1.5 !px-2.5 !text-xs">+</button>
-      </div>
     </div>
 
     <div>
-      <h4 class="font-display text-sm uppercase tracking-[0.14em] text-[#9cb3a6] mb-3">Способности</h4>
-      <ul class="space-y-1.5 text-sm text-[#c8c0b1] mb-3">
-        ${(draft.abilities || [])
+      <h4 class="font-display text-sm uppercase tracking-[0.14em] text-[#9cb3a6] mb-3">${t('abilities')}</h4>
+      <ul class="space-y-1.5 text-sm text-[#c8c0b1]">
+        ${(norm.abilities || [])
           .map(
             (ab, i) => `
-          <li class="flex items-center justify-between gap-2">
-            <span class="truncate"><span class="text-[#c88b3a] mr-1.5">◆</span>${escapeHtml(ab)}</span>
-            <button type="button" data-draft-remove-ability="${i}" class="text-[#7c7469] hover:text-[#d96b6b] px-1">&times;</button>
+          <li class="flex items-center gap-2">
+            <span class="${i === 0 ? 'text-[#c88b3a]' : 'text-[#9cb3a6]'}">${i === 0 ? '◆' : '◇'}</span>
+            <span>${escapeHtml(typeof ab === 'string' ? ab : ab.name)}</span>
           </li>`
           )
           .join('')}
       </ul>
-      <div class="flex gap-1.5">
-        <input id="draftAbilityInput" type="text" placeholder="Умение..." class="ds-input !py-1.5 !px-2.5 !text-xs" />
-        <button type="button" id="draftAbilityAdd" class="btn-iron !py-1.5 !px-2.5 !text-xs">+</button>
-      </div>
     </div>`;
+}
+
+export function renderPublicRoomsMarkup(roomsList, status = 'idle') {
+  if (status === 'loading') {
+    return `<div class="py-6 text-center text-xs font-display uppercase tracking-[0.18em] text-[#c88b3a] animate-pulse">${t('searchingRooms')}</div>`;
+  }
+  if (status === 'unavailable') {
+    return `
+      <div class="py-5 px-4 bg-[#0e1014]/85 border border-[#c88b3a]/20 text-center space-y-1.5">
+        <div class="font-display text-xs uppercase tracking-[0.16em] text-[#a9a091]">${t('publicRoomsUnavailable')}</div>
+        <p class="font-lore italic text-sm text-[#7f786d]">${t('publicRoomsUnavailableDesc')}</p>
+      </div>`;
+  }
+  if (!Array.isArray(roomsList) || roomsList.length === 0) {
+    return `<div class="py-6 text-center font-lore italic text-base text-[#8b8579]">${t('noPublicRooms')}</div>`;
+  }
+
+  return `
+    <div class="space-y-2.5">
+      ${roomsList
+        .map((r) => {
+          const count = Array.isArray(r.players) ? r.players.length : 1;
+          const isFull = count >= 4;
+          return `
+            <div class="p-3.5 bg-[#0e1014]/90 border border-[#c88b3a]/20 hover:border-[#c88b3a]/55 transition-colors flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="font-display text-sm text-[#f3ead8] truncate">${escapeHtml(r.name || `Room ${r.room_code}`)}</div>
+                <div class="flex items-center gap-2 text-[11px] text-[#9c9484] mt-0.5">
+                  <span class="font-mono text-[#ffcf7a] tracking-widest">${escapeHtml(r.room_code)}</span>
+                  <span>&bull;</span>
+                  <span>${t('membersCount')}: ${count}/4</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-join-public-room="${escapeHtml(r.room_code)}"
+                class="btn-ember !py-1.5 !px-3.5 !text-[11px] shrink-0 ${isFull ? 'opacity-45 cursor-not-allowed' : ''}"
+                ${isFull ? 'disabled' : ''}
+              >
+                ${isFull ? t('roomFull') : t('join')}
+              </button>
+            </div>`;
+        })
+        .join('')}
+    </div>`;
+}
+
+export function renderLobbyPlayersMarkup() {
+  const room = state.currentRoom;
+  const playersList = room?.players || [];
+  const activeHero =
+    (state.characters || []).find((c) => c.id === state.selectedCharacterId) ||
+    (state.characters || [])[0] ||
+    null;
+  const ready = Boolean(state.isLobbyReady);
+
+  return playersList
+    .map((pCode, idx) => {
+      const isMe = pCode === state.user?.user_code;
+      const isHost = pCode === room?.host_user_code;
+      const displayName = isMe
+        ? activeHero?.name || state.user?.username || t('you')
+        : `${t('companionWord')} #${idx + 1}`;
+      const subLabel =
+        isMe && activeHero
+          ? `${getClassName(activeHero.classId)} • ${getRaceName(activeHero.race)}`
+          : isMe
+          ? state.user?.username || ''
+          : t('joinedCampfire');
+      const avatar =
+        isMe && activeHero?.avatarUrl
+          ? `<img src="${escapeHtml(activeHero.avatarUrl)}" alt="" class="w-11 h-11 rounded-full object-cover border border-[#c88b3a]/60 shrink-0" />`
+          : `<div class="w-11 h-11 rounded-full border border-[#c88b3a]/50 bg-[#151820] flex items-center justify-center font-display text-base text-[#f3ead8] shrink-0">${escapeHtml(displayName.charAt(0).toUpperCase())}</div>`;
+
+      return `
+        <div class="p-3.5 bg-[#0e1014]/90 border ${isMe && ready ? 'border-[#c88b3a]' : 'border-[#c88b3a]/20'} flex items-center justify-between gap-3 transition-colors">
+          <div class="flex items-center gap-3 min-w-0">
+            ${avatar}
+            <div class="min-w-0">
+              <div class="font-display text-sm text-[#f3ead8] truncate flex items-center gap-2">
+                <span>${escapeHtml(displayName)}</span>
+                ${isHost ? `<span class="text-[10px] px-1.5 py-0.5 bg-[#c88b3a]/20 border border-[#c88b3a]/40 text-[#ffcf7a]">${t('host')}</span>` : ''}
+              </div>
+              <div class="text-xs text-[#9cb3a6] truncate">${escapeHtml(subLabel)}</div>
+            </div>
+          </div>
+          <span class="w-2.5 h-2.5 rounded-full shrink-0 ${isMe ? (ready ? 'bg-[#7dd387] shadow-[0_0_8px_#7dd387]' : 'bg-[#6b655c]') : 'bg-[#7dd387]'}"></span>
+        </div>`;
+    })
+    .join('');
 }
 
 export const pages = {
@@ -860,15 +970,15 @@ export const pages = {
     ];
 
     const tones = [
-      { value: 'dark_fantasy', label: t('dark'), desc: 'Суровый мир, тайны, высокая цена ошибок' },
-      { value: 'epic_fantasy', label: t('epic'), desc: 'Легендарные походы, древние союзы и битвы' },
-      { value: 'humorous', label: t('humorous'), desc: 'Авантюры, ирония и нелепые случайности' },
+      { value: 'dark_fantasy', label: t('dark'), desc: t('toneDarkDesc') },
+      { value: 'epic_fantasy', label: t('epic'), desc: t('toneEpicDesc') },
+      { value: 'humorous', label: t('humorous'), desc: t('toneHumorDesc') },
     ];
 
     const diffs = [
-      { value: 'easy', label: t('easy'), desc: 'Щадящие проверки и фокус на истории' },
-      { value: 'medium', label: t('medium'), desc: 'Баланс между сюжетом и тактикой' },
-      { value: 'hard', label: t('hard'), desc: 'Жестокий мир, каждый бросок решает' },
+      { value: 'easy', label: t('easy') },
+      { value: 'medium', label: t('medium') },
+      { value: 'hard', label: t('hard') },
     ];
 
     return `
@@ -898,16 +1008,16 @@ export const pages = {
 
                   <div>
                     <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">${t('campaignName')}</label>
-                    <input id="campaignTitle" name="title" type="text" placeholder="Например: Дорога через Пепельный лес" class="ds-input" required />
+                    <input id="campaignTitle" name="title" type="text" placeholder="${t('campaignPlaceholder')}" class="ds-input" required />
                   </div>
 
                   <div>
-                    <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">Завязка и место действия</label>
-                    <textarea id="campaignPlot" name="plot" rows="5" placeholder="Опиши, где начинается история — поле, лес, таверна, город или замок — и с чего всё стартует..." class="ds-input resize-y"></textarea>
+                    <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">${t('plotAndSetting')}</label>
+                    <textarea id="campaignPlot" name="plot" rows="5" placeholder="${t('plotPlaceholder')}" class="ds-input resize-y"></textarea>
                   </div>
 
                   <div>
-                    <div class="text-[11px] uppercase tracking-[0.16em] text-[#8b8579] mb-2">Быстрые идеи старта:</div>
+                    <div class="text-[11px] uppercase tracking-[0.16em] text-[#8b8579] mb-2">${t('quickPlotIdeas')}</div>
                     <div class="flex flex-wrap gap-2">
                       ${plotTemplates
                         .map(
@@ -923,11 +1033,11 @@ export const pages = {
                 <div class="grimoire-card p-6 space-y-4">
                   <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2">
                     <div class="flex items-center gap-2">
-                      <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#9cb3a6]">Герой для похода</h3>
-                      <span class="text-[10px] font-display uppercase tracking-widest px-2 py-0.5 border border-[#c88b3a]/50 text-[#ffcf7a]">Обязательно</span>
+                      <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#9cb3a6]">${t('heroForJourney')}</h3>
+                      <span class="text-[10px] font-display uppercase tracking-widest px-2 py-0.5 border border-[#c88b3a]/50 text-[#ffcf7a]">${t('requiredBadge')}</span>
                     </div>
                     <button type="button" id="newGameToProfile" class="text-xs text-[#c88b3a] hover:text-[#ffcf7a] underline underline-offset-4">
-                      ${characters.length ? 'Управление героями' : 'Создать героя'}
+                      ${characters.length ? t('manageHeroes') : t('createHero')}
                     </button>
                   </div>
 
@@ -949,8 +1059,8 @@ export const pages = {
                             .join('')}
                         </div>`
                       : `<div class="p-5 bg-[#0e1014]/90 border border-[#7a2828]/60 text-center space-y-3">
-                          <p class="text-sm text-[#d9c8b4]">Чтобы начать приключение, сначала создай хотя бы одного персонажа.</p>
-                          <button type="button" id="newGameCreateHeroBtn" class="btn-ember !py-2 !px-5 !text-xs">+ Создать персонажа</button>
+                          <p class="text-sm text-[#d9c8b4]">${t('needHeroMsg')}</p>
+                          <button type="button" id="newGameCreateHeroBtn" class="btn-ember !py-2 !px-5 !text-xs">+ ${t('createHero')}</button>
                         </div>`
                   }
                 </div>
@@ -995,16 +1105,16 @@ export const pages = {
 
                 <div class="grimoire-card p-6 space-y-3">
                   <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#c88b3a] border-b border-[#c88b3a]/20 pb-2 mb-3">
-                    Доступ к комнате
+                    ${t('roomAccess')}
                   </h3>
                   <div class="grid grid-cols-2 gap-3">
                     <label class="p-3 bg-[#0e1014]/90 border border-[#c88b3a]/20 cursor-pointer flex items-center gap-2">
                       <input type="radio" name="roomVisibility" value="public" class="accent-[#c88b3a]" checked />
-                      <span class="text-xs uppercase tracking-wider text-[#e2d9c8]">Публичная</span>
+                      <span class="text-xs uppercase tracking-wider text-[#e2d9c8]">${t('publicRoom')}</span>
                     </label>
                     <label class="p-3 bg-[#0e1014]/90 border border-[#c88b3a]/20 cursor-pointer flex items-center gap-2">
                       <input type="radio" name="roomVisibility" value="private" class="accent-[#c88b3a]" />
-                      <span class="text-xs uppercase tracking-wider text-[#e2d9c8]">По коду</span>
+                      <span class="text-xs uppercase tracking-wider text-[#e2d9c8]">${t('byCodeRoom')}</span>
                     </label>
                   </div>
                 </div>
@@ -1056,7 +1166,7 @@ export const pages = {
               ${
                 characters.length > 0
                   ? `<div>
-                      <label class="block text-[11px] uppercase tracking-[0.14em] text-[#9c9484] mb-1.5">Герой для входа</label>
+                      <label class="block text-[11px] uppercase tracking-[0.14em] text-[#9c9484] mb-1.5">${t('heroForJoin')}</label>
                       <select id="joinHeroSelect" class="ds-select !py-2.5 !text-sm">
                         ${characters
                           .map(
@@ -1070,6 +1180,20 @@ export const pages = {
               }
 
               <button type="button" id="joinByCode" class="btn-ember w-full !py-3.5">${t('join')}</button>
+            </div>
+          </div>
+
+          <!-- Публичные комнаты -->
+          <div class="grimoire-card p-6 sm:p-7 mt-6 space-y-4">
+            <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2.5">
+              <div>
+                <h3 class="font-display text-sm uppercase tracking-[0.2em] text-[#c88b3a]">${t('publicRooms')}</h3>
+                <p class="text-[11px] text-[#8b8579] mt-0.5">${t('publicRoomsSub')}</p>
+              </div>
+              <button type="button" id="refreshPublicRoomsBtn" class="btn-iron !py-1.5 !px-3 !text-[11px] shrink-0">${t('refreshBtn')}</button>
+            </div>
+            <div id="publicRoomsHost">
+              ${renderPublicRoomsMarkup(state.rooms, 'loading')}
             </div>
           </div>
         </div>
@@ -1100,25 +1224,39 @@ export const pages = {
               ? `
             <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
               ${state.campaigns
-                .map(
-                  (c) => `
+                .map((c) => {
+                  const cp = getCampaignCheckpointMeta(c.id);
+                  const cpTime = cp?.savedAt
+                    ? new Date(cp.savedAt).toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+                    : null;
+                  const turns = cp?.sceneHistory?.length || 0;
+                  return `
                 <div class="grimoire-card p-6 flex flex-col justify-between gap-5">
                   <div>
-                    <div class="font-display text-[10px] uppercase tracking-[0.2em] text-[#c88b3a] mb-1.5">Хроника</div>
+                    <div class="flex items-center justify-between gap-2 mb-1.5">
+                      <span class="font-display text-[10px] uppercase tracking-[0.2em] text-[#c88b3a]">${t('chronicleWord')}</span>
+                      ${cpTime ? `<span class="text-[10px] text-[#9cb3a6]">${t('checkpointWord')} • ${escapeHtml(cpTime)}</span>` : ''}
+                    </div>
                     <h3 class="font-display text-xl text-[#f3ead8] tracking-wider truncate">${escapeHtml(c.name)}</h3>
                     <div class="flex flex-wrap gap-2 mt-3">
                       <span class="rpg-tag">${escapeHtml(t(c.tone))}</span>
                       <span class="rpg-tag">${escapeHtml(t(c.difficulty))}</span>
+                      ${turns > 0 ? `<span class="rpg-tag">${t('entriesWord')}: ${turns}</span>` : ''}
                     </div>
                   </div>
                   <div class="flex items-center gap-2 pt-3 border-t border-[#c88b3a]/15">
                     <button type="button" data-action="select-campaign" data-id="${escapeHtml(c.id)}" class="btn-ember flex-1 !py-2 !text-xs">${t('continue')}</button>
+                    ${
+                      cp?.count
+                        ? `<button type="button" data-action="open-checkpoints" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}" class="btn-iron !py-2 !px-2.5 !text-[11px]" title="${t('checkpointsBtn')}">${t('pointsBtn')} (${cp.count})</button>`
+                        : ''
+                    }
                     <button type="button" data-action="delete-campaign" data-id="${escapeHtml(c.id)}" class="btn-iron !py-2 !px-3 !text-xs hover:!border-[#b53838] hover:!text-[#e07070]" title="Удалить">
                       <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
                     </button>
                   </div>
-                </div>`
-                )
+                </div>`;
+                })
                 .join('')}
             </div>`
               : `
@@ -1162,24 +1300,24 @@ export const pages = {
           <!-- Шапка комнаты с кодом -->
           <div class="grimoire-card p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-5">
             <div>
-              <div class="font-display text-[11px] uppercase tracking-[0.22em] text-[#9cb3a6] mb-1">Лагерь перед походом</div>
+              <div class="font-display text-[11px] uppercase tracking-[0.22em] text-[#9cb3a6] mb-1">${t('campBeforeJourney')}</div>
               <h2 class="font-display text-2xl sm:text-3xl text-[#f3ead8] tracking-wider">
                 ${escapeHtml(room?.name || camp?.name || t('campaignName'))}
               </h2>
               <div class="flex flex-wrap items-center gap-3 mt-2 text-xs text-[#a9a091]">
-                ${camp?.tone ? `<span class="rpg-tag">${escapeHtml(t(camp.tone))}</span>` : ''}
-                ${camp?.difficulty ? `<span class="rpg-tag">${escapeHtml(t(camp.difficulty))}</span>` : ''}
+                ${camp?.tone ? `<span id="lobbyToneTag" class="rpg-tag">${escapeHtml(t(camp.tone))}</span>` : ''}
+                ${camp?.difficulty ? `<span id="lobbyDiffTag" class="rpg-tag">${escapeHtml(t(camp.difficulty))}</span>` : ''}
               </div>
             </div>
 
             <div class="flex items-center gap-3 bg-[#0d1015]/90 border border-[#c88b3a]/40 px-4 py-3">
               <div>
-                <div class="text-[10px] font-display uppercase tracking-[0.2em] text-[#9c9484]">Код комнаты</div>
+                <div class="text-[10px] font-display uppercase tracking-[0.2em] text-[#9c9484]">${t('roomCodeLabel')}</div>
                 <div id="lobbyRoomCode" class="font-mono text-2xl tracking-[0.28em] text-[#ffcf7a] font-bold">
                   ${escapeHtml(room?.room_code || '____')}
                 </div>
               </div>
-              <button type="button" id="copyRoomCodeBtn" class="btn-iron !py-2 !px-3 !text-xs">Копировать</button>
+              <button type="button" id="copyRoomCodeBtn" class="btn-iron !py-2 !px-3 !text-xs">${t('copyBtn')}</button>
             </div>
           </div>
 
@@ -1187,46 +1325,21 @@ export const pages = {
             <!-- Левая колонка: Отряд у костра -->
             <div class="lg:col-span-4 space-y-6">
               <div class="grimoire-card p-6 space-y-5">
-                <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2">
+                <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2 gap-2">
                   <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#c88b3a]">
-                    ${t('players')} (${playersList.length}/4)
+                    ${t('players')} (<span id="lobbyPlayersCount">${playersList.length}</span>/4)
                   </h3>
-                  <span class="text-xs text-[#8b8579]">У костра</span>
+                  <div class="flex items-center gap-2">
+                    <span class="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[#9cb3a6]">
+                      <span class="w-1.5 h-1.5 rounded-full bg-[#7dd387] animate-pulse"></span>
+                      Live
+                    </span>
+                    <button type="button" id="refreshLobbyBtn" class="text-[11px] text-[#9c9484] hover:text-[#ffcf7a] px-1" title="Обновить состав отряда">&#x21bb;</button>
+                  </div>
                 </div>
 
-                <div class="space-y-3">
-                  ${playersList
-                    .map((pCode) => {
-                      const isMe = pCode === state.user?.user_code;
-                      const isHost = pCode === room?.host_user_code;
-                      const displayName = isMe
-                        ? activeHero?.name || state.user?.username || t('you')
-                        : 'Спутник';
-                      const subLabel = isMe && activeHero
-                        ? `${getClassName(activeHero.classId)} • ${getRaceName(activeHero.race)}`
-                        : isMe
-                          ? state.user?.username || ''
-                          : 'Ожидает у костра';
-                      const avatar = isMe && activeHero?.avatarUrl
-                        ? `<img src="${escapeHtml(activeHero.avatarUrl)}" alt="" class="w-11 h-11 rounded-full object-cover border border-[#c88b3a]/60 shrink-0" />`
-                        : `<div class="w-11 h-11 rounded-full border border-[#c88b3a]/50 bg-[#151820] flex items-center justify-center font-display text-base text-[#f3ead8] shrink-0">${escapeHtml(displayName.charAt(0).toUpperCase())}</div>`;
-
-                      return `
-                        <div class="p-3.5 bg-[#0e1014]/90 border ${isMe && ready ? 'border-[#c88b3a]' : 'border-[#c88b3a]/20'} flex items-center justify-between gap-3">
-                          <div class="flex items-center gap-3 min-w-0">
-                            ${avatar}
-                            <div class="min-w-0">
-                              <div class="font-display text-sm text-[#f3ead8] truncate flex items-center gap-2">
-                                <span>${escapeHtml(displayName)}</span>
-                                ${isHost ? `<span class="text-[10px] px-1.5 py-0.5 bg-[#c88b3a]/20 border border-[#c88b3a]/40 text-[#ffcf7a]">${t('host')}</span>` : ''}
-                              </div>
-                              <div class="text-xs text-[#9cb3a6] truncate">${escapeHtml(subLabel)}</div>
-                            </div>
-                          </div>
-                          <span class="w-2.5 h-2.5 rounded-full shrink-0 ${isMe ? (ready ? 'bg-[#7dd387] shadow-[0_0_8px_#7dd387]' : 'bg-[#6b655c]') : 'bg-[#7dd387]'}"></span>
-                        </div>`;
-                    })
-                    .join('')}
+                <div id="lobbyPlayersHost" class="space-y-3">
+                  ${renderLobbyPlayersMarkup()}
                 </div>
 
                 <button type="button" id="toggleReady" class="${ready ? 'btn-ember' : 'btn-iron'} w-full">
@@ -1268,7 +1381,7 @@ export const pages = {
                         ? `<div class="p-3.5 bg-[#0e1014]/90 border border-[#c88b3a]/20">
                             <div class="text-[10px] font-display uppercase tracking-[0.18em] text-[#c88b3a] mb-1">Твой герой</div>
                             <div class="font-display text-sm text-[#f3ead8]">${escapeHtml(activeHero.name)}</div>
-                            <div class="text-xs text-[#9cb3a6]">${escapeHtml(getClassName(activeHero.classId))} &bull; HP ${computeMaxHp(activeHero.classId, activeHero.stats?.constitution)}</div>
+                            <div class="text-xs text-[#9cb3a6]">${escapeHtml(getClassName(activeHero.classId))} &bull; HP ${computeMaxHp(activeHero.classId, activeHero.stats)}</div>
                           </div>`
                         : ''
                     }
@@ -1301,7 +1414,7 @@ export const pages = {
               </div>
 
               <div class="flex flex-wrap items-center justify-end gap-4">
-                <button type="button" id="leave" class="btn-iron">Покинуть комнату</button>
+                <button type="button" id="leave" class="btn-iron">${t('leaveRoom')}</button>
                 <button type="button" id="startGame" class="btn-ember ${ready ? '' : 'opacity-45 cursor-not-allowed'}" ${ready ? '' : 'disabled'}>
                   ${t('startGame')}
                 </button>
@@ -1319,9 +1432,10 @@ export const pages = {
       (state.characters || []).find((c) => c.id === state.selectedCharacterId) ||
       (state.characters || [])[0] ||
       null;
-    const maxHp = activeHero ? computeMaxHp(activeHero.classId, activeHero.stats?.constitution) : 20;
+    const maxHp = activeHero ? computeMaxHp(activeHero.classId, activeHero.stats) : 20;
     const curHp = state.heroCurrentHp !== null ? Math.max(0, Math.min(maxHp, state.heroCurrentHp)) : maxHp;
     const hpPct = Math.round((curHp / maxHp) * 100);
+    const cpCount = camp?.id ? listCampaignCheckpoints(camp.id).length : 0;
 
     const gameIcon = (name) => {
       const icons = {
@@ -1353,7 +1467,7 @@ export const pages = {
 
           <div>
             <div class="flex items-center justify-between text-xs mb-1.5">
-              <span class="uppercase tracking-widest text-[10px] text-[#b4ab9c]">Здоровье</span>
+              <span class="uppercase tracking-widest text-[10px] text-[#b4ab9c]">${t('healthLabel')}</span>
               <span id="heroHpText" class="font-mono text-xs text-[#f3ead8]">${curHp} / ${maxHp} HP</span>
             </div>
             <div class="h-2 bg-white/10 border border-[#c88b3a]/20 overflow-hidden">
@@ -1361,29 +1475,20 @@ export const pages = {
             </div>
           </div>
 
-          <div class="grid grid-cols-3 gap-1.5 text-center">
+          <div class="grid grid-cols-4 gap-1.5 text-center">
             ${STAT_META.map(
               (st) => `
               <div class="py-1.5 px-1 bg-[#0e1014] border border-[#c88b3a]/15 min-w-0">
-                <div class="text-[9px] uppercase tracking-wider text-[#8b8579] truncate">${st.label.slice(0, 3)}</div>
+                <div class="text-[9px] uppercase tracking-wider text-[#8b8579] truncate">${escapeHtml(getStatShort(st))}</div>
                 <div class="font-mono text-xs text-[#e2d9c8]">${activeHero.stats?.[st.key] ?? 10}</div>
               </div>`
             ).join('')}
           </div>
 
           <div>
-            <div class="text-[10px] font-display uppercase tracking-[0.18em] text-[#c88b3a] mb-1.5">Инвентарь</div>
-            <ul class="space-y-1 text-xs text-[#cfc7b8] max-h-28 overflow-y-auto">
-              ${
-                (activeHero.inventory || []).length > 0
-                  ? activeHero.inventory
-                      .map(
-                        (item) =>
-                          `<li class="truncate"><span class="${item.equipped ? 'text-[#c88b3a]' : 'text-[#7c8c84]'} mr-1.5">${item.equipped ? '◆' : '◇'}</span>${escapeHtml(item.name)}</li>`
-                      )
-                      .join('')
-                  : `<li class="italic text-[#7f786d]">Пусто</li>`
-              }
+            <div class="text-[10px] font-display uppercase tracking-[0.18em] text-[#c88b3a] mb-1.5">${t('inventory')}</div>
+            <ul id="heroInventoryList" class="space-y-1 text-xs text-[#cfc7b8] max-h-28 overflow-y-auto">
+              ${renderHeroInventoryMarkup(activeHero)}
             </ul>
           </div>
         </div>`
@@ -1393,52 +1498,67 @@ export const pages = {
       <div class="min-h-screen bg-[#0b0d10] text-[#e2d9c8] relative">
         <!-- Верхняя полоса игры -->
         <header class="ds-navbar sticky top-0 z-30">
-          <div class="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-            <div class="flex items-center gap-4 min-w-0">
-              <button id="backToLobby" class="ds-nav-link shrink-0">&larr; Лобби</button>
+          <div class="max-w-[1440px] mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-4">
+            <div class="flex items-center gap-2.5 sm:gap-4 min-w-0">
+              <button id="backToLobby" class="ds-nav-link shrink-0">&larr; ${t('lobbyBack')}</button>
               <div class="h-4 w-px bg-[#c88b3a]/25 hidden sm:block"></div>
-              <h1 class="font-display text-base sm:text-lg text-[#f3ead8] tracking-wider truncate">
+              <h1 class="font-display text-sm sm:text-lg text-[#f3ead8] tracking-wider truncate">
                 ${escapeHtml(room?.name || camp?.name || t('campaignName'))}
               </h1>
             </div>
 
-            <div class="flex items-center gap-2 sm:gap-3 shrink-0">
+            <div class="flex items-center gap-1.5 sm:gap-3 shrink-0">
               <button type="button" id="gameBonfireSound" class="btn-iron !py-2 !px-2.5" title="${state.ambienceEnabled ? t('bonfireOn') : t('bonfireOff')}">
                 ${gameIcon(state.ambienceEnabled ? 'soundOn' : 'soundOff')}
               </button>
               <button type="button" id="openSettings" class="btn-iron !py-2 !px-2.5" title="${t('settings')}">
                 ${gameIcon('gear')}
               </button>
-              <button type="button" id="saveCheckpointBtn" class="btn-ember !py-2 !px-3.5 !text-[11px]">${t('saveCheckpoint')}</button>
+              <button type="button" id="openCheckpointsBtn" class="btn-iron !py-2 !px-2.5 sm:!px-3 !text-[10px] sm:!text-[11px]" title="${t('checkpointsBtn')}">
+                <span class="hidden sm:inline">${t('checkpointsBtn')} </span>(<span id="checkpointsCountBadge">${cpCount}</span>)
+              </button>
+              <button type="button" id="saveCheckpointBtn" class="btn-ember !py-2 !px-2.5 sm:!px-3.5 !text-[10px] sm:!text-[11px]">
+                <span class="sm:hidden">+ CP</span>
+                <span class="hidden sm:inline">${t('saveCheckpoint')}</span>
+              </button>
             </div>
           </div>
         </header>
 
+        <!-- Мобильные вкладки игрового экрана (< lg) -->
+        <div class="lg:hidden sticky top-14 z-20 bg-[#0d1015]/95 border-b border-[#c88b3a]/25 px-3 py-2">
+          <div class="grid grid-cols-3 gap-2 max-w-xl mx-auto">
+            <button type="button" data-game-tab="scene" class="btn-ember !py-1.5 !px-2 !text-[11px]">${t('tabScene')}</button>
+            <button type="button" data-game-tab="hero" class="btn-iron !py-1.5 !px-2 !text-[11px]">${t('tabHero')}</button>
+            <button type="button" data-game-tab="chat" class="btn-iron !py-1.5 !px-2 !text-[11px]">${t('tabChat')}</button>
+          </div>
+        </div>
+
         <!-- 3-колоночный игровой экран -->
-        <main class="max-w-[1440px] mx-auto px-4 sm:px-6 py-5 grid lg:grid-cols-12 gap-5 items-start">
+        <main class="max-w-[1440px] mx-auto px-3 sm:px-6 py-4 sm:py-5 grid lg:grid-cols-12 gap-5 items-start">
           <!-- Левая колонка: Герой, Отряд, Инициатива -->
-          <aside class="lg:col-span-3 space-y-5 order-2 lg:order-1 min-w-0">
+          <aside data-game-panel="hero" class="hidden lg:block lg:col-span-3 space-y-5 order-2 lg:order-1 min-w-0">
             ${heroCard}
             ${renderPlayers()}
-            ${renderInitiative()}
+            <div id="initiativeHost">${renderInitiative()}</div>
           </aside>
 
           <!-- Центр: Иллюстрация сцены, Повествование, Действия -->
-          <section class="lg:col-span-6 space-y-5 order-1 lg:order-2 min-w-0">
-            ${renderSceneImageCard()}
+          <section data-game-panel="scene" class="lg:col-span-6 space-y-5 order-1 lg:order-2 min-w-0">
+            <div id="sceneImageHost">${renderSceneImageCard()}</div>
 
             <div class="grimoire-card overflow-hidden">
               <div class="px-5 py-3 border-b border-[#c88b3a]/20 flex items-center justify-between gap-2">
-                <span class="font-display text-xs uppercase tracking-[0.2em] text-[#c88b3a]">Хроника сцены</span>
+                <span class="font-display text-xs uppercase tracking-[0.2em] text-[#c88b3a]">${t('sceneChronicle')}</span>
                 ${camp?.tone ? `<span class="text-[11px] text-[#8b8579] truncate">${escapeHtml(t(camp.tone))}</span>` : ''}
               </div>
-              <div id="sceneBox" class="p-5 h-[44vh] min-h-[280px] overflow-y-auto">
+              <div id="sceneBox" class="p-4 sm:p-5 h-[44vh] min-h-[260px] overflow-y-auto">
                 ${renderSceneHistoryMarkup()}
               </div>
             </div>
 
             <!-- Панель действий -->
-            <div class="grimoire-card p-4 space-y-3">
+            <div class="grimoire-card p-3.5 sm:p-4 space-y-3">
               <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 ${[
                   { label: t('attack'), icon: 'attack' },
@@ -1458,18 +1578,18 @@ export const pages = {
 
               <div class="flex gap-2">
                 <input id="gameInput" type="text" placeholder="${t('enterAction')}" class="ds-input min-w-0" />
-                <button type="button" id="gameSend" class="btn-ember !px-6 shrink-0">${t('send')}</button>
+                <button type="button" id="gameSend" class="btn-ember !px-4 sm:!px-6 shrink-0">${t('send')}</button>
               </div>
             </div>
           </section>
 
           <!-- Правая колонка: Проверки Мастера, Чат отряда, Журнал -->
-          <aside class="lg:col-span-3 space-y-5 order-3 min-w-0">
+          <aside data-game-panel="chat" class="hidden lg:block lg:col-span-3 space-y-5 order-3 min-w-0">
             <!-- Блок проверок Мастера (без ручного выбора куба игроком) -->
             <div class="grimoire-card p-4 space-y-3">
               <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2">
-                <h3 class="font-display text-xs uppercase tracking-[0.2em] text-[#c88b3a]">Проверка судьбы</h3>
-                <span class="text-[10px] text-[#8b8579] uppercase tracking-wider">Мастер</span>
+                <h3 class="font-display text-xs uppercase tracking-[0.2em] text-[#c88b3a]">${t('fateCheck')}</h3>
+                <span class="text-[10px] text-[#8b8579] uppercase tracking-wider">${t('masterLabel')}</span>
               </div>
               <div id="diceResultHost">${renderDiceResultMarkup()}</div>
             </div>
@@ -1628,8 +1748,8 @@ export const pages = {
                 <p class="font-display text-[11px] uppercase tracking-[0.22em] text-[#c88b3a]">Профиль игрока</p>
                 <h2 class="font-display text-2xl sm:text-3xl text-[#f3ead8] tracking-wider">${escapeHtml(username)}</h2>
                 <p class="text-xs text-[#9c9484] mt-1">
-                  Героев: <span class="text-[#e2d9c8]">${characters.length}</span> &bull;
-                  Кампаний: <span class="text-[#e2d9c8]">${campaignsCount}</span>
+                  ${t('heroesWord')}: <span class="text-[#e2d9c8]">${characters.length}</span> &bull;
+                  ${t('campaignsWord')}: <span class="text-[#e2d9c8]">${campaignsCount}</span>
                 </p>
               </div>
             </div>
@@ -1641,9 +1761,9 @@ export const pages = {
 
           <!-- Список созданных персонажей -->
           <div>
-            <div class="flex items-center justify-between mb-3">
-              <h3 class="font-display text-sm uppercase tracking-[0.2em] text-[#c88b3a]">Мои персонажи</h3>
-              <span class="text-xs text-[#8b8579]">Выбери героя, чтобы открыть его лист</span>
+            <div class="flex items-center justify-between mb-3 gap-2">
+              <h3 class="font-display text-sm uppercase tracking-[0.2em] text-[#c88b3a]">${t('myHeroes')}</h3>
+              <span class="text-xs text-[#8b8579] text-right">${t('selectHeroHint')}</span>
             </div>
 
             ${
@@ -1661,16 +1781,16 @@ export const pages = {
                             <div class="min-w-0">
                               <div class="font-display text-sm text-[#f3ead8] truncate">${escapeHtml(c.name)}</div>
                               <div class="text-xs text-[#9cb3a6] truncate">${escapeHtml(getClassName(c.classId))}</div>
-                              <div class="text-[11px] text-[#8b8579] truncate">${escapeHtml(getRaceName(c.race))} &bull; Ур. ${c.level || 1}</div>
+                              <div class="text-[11px] text-[#8b8579] truncate">${escapeHtml(getRaceName(c.race))} &bull; ${t('lvlShort')} ${c.level || 1}</div>
                             </div>
                           </button>`;
                       })
                       .join('')}
                   </div>`
                 : `<div class="grimoire-card p-10 text-center">
-                    <div class="font-display text-xl text-[#efe7d6] uppercase tracking-widest mb-2">У тебя пока нет героев</div>
-                    <p class="font-lore text-lg text-[#9c9484] mb-6">Создай первого персонажа — выбери расу, класс, распредели характеристики и собери снаряжение.</p>
-                    <button id="createFirstCharacter" class="btn-ember">Создать персонажа</button>
+                    <div class="font-display text-xl text-[#efe7d6] uppercase tracking-widest mb-2">${t('noHeroesYet')}</div>
+                    <p class="font-lore text-lg text-[#9c9484] mb-6">${t('noHeroesDesc')}</p>
+                    <button id="createFirstCharacter" class="btn-ember">${t('createHero')}</button>
                   </div>`
             }
           </div>
@@ -1714,14 +1834,14 @@ export const pages = {
 
     return `
       <div class="min-h-screen relative bg-[#0b0d10] text-[#e2d9c8] py-8 px-4 sm:px-6 overflow-hidden page-enter">
-        <img src="/assets/art/menu_profile.jpg" alt="" class="fixed inset-0 w-full h-full object-cover pixel-art opacity-15 pointer-events-none" />
-        <div class="fixed inset-0 bg-gradient-to-b from-[#0b0d10]/85 via-[#0b0d10]/80 to-[#0b0d10]/95 pointer-events-none"></div>
+        <img src="/assets/art/bg_prison_cell.jpg" alt="" class="fixed inset-0 w-full h-full object-cover pixel-art opacity-45 vivid-art pointer-events-none" />
+        <div class="fixed inset-0 bg-gradient-to-b from-[#0b0d10]/70 via-[#0b0d10]/62 to-[#0b0d10]/94 pointer-events-none"></div>
 
         <div class="relative z-10 max-w-6xl mx-auto">
-          <div class="flex items-center justify-between mb-6">
-            <button id="cancelCharacter" class="ds-nav-link inline-flex items-center gap-2">&larr; ${state.characterReturnPage === 'new-game' ? 'Назад к новой игре' : 'Назад в профиль'}</button>
-            <h2 class="font-display text-xl sm:text-2xl uppercase tracking-[0.16em] text-[#f3ead8]">
-              ${isEditing ? 'Редактирование героя' : 'Кузница персонажей'}
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
+            <button id="cancelCharacter" class="ds-nav-link inline-flex items-center gap-2">&larr; ${state.characterReturnPage === 'new-game' ? t('backToNewGame') : t('backToProfile')}</button>
+            <h2 class="font-display text-lg sm:text-2xl uppercase tracking-[0.16em] text-[#f3ead8]">
+              ${isEditing ? t('editHeroTitle') : t('prisonCellTitle')}
             </h2>
           </div>
 
@@ -1729,26 +1849,26 @@ export const pages = {
             <!-- Левая колонка: портрет, генерация-заглушка и живые теги -->
             <div class="lg:col-span-4 space-y-6">
               <div class="grimoire-card p-6 text-center space-y-5">
-                <div class="text-xs font-display uppercase tracking-[0.2em] text-[#c88b3a]">Облик героя</div>
+                <div class="text-xs font-display uppercase tracking-[0.2em] text-[#c88b3a]">${t('heroAppearance')}</div>
                 <div id="draftAvatarHost">${renderDraftAvatarMarkup(draft)}</div>
 
                 <div class="space-y-3 text-left">
                   <div>
-                    <label class="block text-[11px] uppercase tracking-[0.14em] text-[#9c9484] mb-1.5">URL портрета</label>
+                    <label class="block text-[11px] uppercase tracking-[0.14em] text-[#9c9484] mb-1.5">${t('portraitUrl')}</label>
                     <input id="charAvatarUrl" type="text" value="${escapeHtml(draft.avatarUrl || '')}" placeholder="https://..." class="ds-input !text-xs" />
                   </div>
 
                   <div class="grid grid-cols-2 gap-2">
                     <label class="btn-iron !py-2 !px-2 !text-[11px] cursor-pointer text-center">
-                      Загрузить файл
+                      ${t('uploadFile')}
                       <input id="charAvatarFile" type="file" accept="image/*" class="hidden" />
                     </label>
                     <button type="button" id="stubGenerateAvatar" class="btn-ember !py-2 !px-2 !text-[11px]">
-                      Сгенерировать
+                      ${t('generateBtn')}
                     </button>
                   </div>
                   <p class="text-[11px] text-[#7f786d] leading-snug">
-                    Кнопка «Сгенерировать» подключится к сервису изображений — сейчас доступна как заглушка с предпросмотром промпта.
+                    ${t('generateStubNote')}
                   </p>
                 </div>
               </div>
@@ -1757,50 +1877,51 @@ export const pages = {
               <div id="draftTagsHost" class="grimoire-card p-6 space-y-4">
                 ${renderDraftTagsMarkup(draft)}
               </div>
+
+              <!-- Предпросмотр 4 карточек героя -->
+              <div class="grimoire-card p-5 space-y-3">
+                <div class="font-display text-xs uppercase tracking-[0.18em] text-[#c88b3a]">${t('heroCardsTitle')}</div>
+                <div id="draftSlotsHost">${renderCharacterSlotsMarkup(draft)}</div>
+              </div>
             </div>
 
             <!-- Правая колонка: форма создания -->
             <div class="lg:col-span-8 space-y-6">
               <div class="grimoire-card p-6 space-y-5">
                 <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#9cb3a6] border-b border-[#c88b3a]/20 pb-2">
-                  Основа персонажа
+                  ${t('heroBasics')}
                 </h3>
 
                 <div class="grid sm:grid-cols-2 gap-4">
                   <div class="sm:col-span-2">
-                    <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">Имя героя</label>
-                    <input id="charName" type="text" value="${escapeHtml(draft.name || '')}" placeholder="Например: Сигвард из Катарины" class="ds-input" />
+                    <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">${t('heroNameLabel')}</label>
+                    <input id="charName" type="text" value="${escapeHtml(draft.name || '')}" placeholder="${t('heroNamePlaceholder')}" class="ds-input" />
                   </div>
 
                   <div>
-                    <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">Раса</label>
+                    <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">${t('raceLabel')}</label>
                     <select id="charRace" class="ds-select">
                       ${RACES.map(
                         (r) =>
-                          `<option value="${r.id}" ${draft.race === r.id ? 'selected' : ''}>${r.name} (${r.bonus})</option>`
+                          `<option value="${r.id}" ${draft.race === r.id ? 'selected' : ''}>${escapeHtml(getRaceName(r.id))} — ${escapeHtml(r.trait)}</option>`
                       ).join('')}
                     </select>
                   </div>
 
                   <div>
-                    <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">Класс</label>
+                    <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">${t('classDsLabel')}</label>
                     <select id="charClass" class="ds-select">
                       ${CLASSES.map(
                         (c) =>
-                          `<option value="${c.id}" ${draft.classId === c.id ? 'selected' : ''}>${c.name}</option>`
+                          `<option value="${c.id}" ${draft.classId === c.id ? 'selected' : ''}>${escapeHtml(getClassName(c.id))} (${t('lvlShort')} ${c.level})</option>`
                       ).join('')}
                     </select>
                   </div>
                 </div>
 
-                <div class="flex items-center justify-between pt-1">
-                  <span class="text-xs text-[#8b8579]">Можно подставить рекомендуемые статы, снаряжение и умения выбранного класса.</span>
-                  <button type="button" id="applyClassPreset" class="btn-iron !py-1.5 !px-3 !text-[11px] shrink-0">Стартовый набор класса</button>
-                </div>
-
                 <div>
-                  <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">Описание и предыстория</label>
-                  <textarea id="charDescription" rows="4" placeholder="Откуда пришёл твой герой, что он ищет и чего боится..." class="ds-input resize-y">${escapeHtml(draft.description || '')}</textarea>
+                  <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">${t('heroDescLabel')}</label>
+                  <textarea id="charDescription" rows="4" placeholder="${t('heroDescPlaceholder')}" class="ds-input resize-y">${escapeHtml(draft.description || '')}</textarea>
                 </div>
               </div>
 
@@ -1809,15 +1930,15 @@ export const pages = {
                 ${renderDraftStatsMarkup(draft)}
               </div>
 
-              <!-- Инвентарь, черты и способности (обновляется точечно) -->
+              <!-- Фиксированные инвентарь, черты и способности (обновляется точечно) -->
               <div id="draftListsHost" class="grimoire-card p-6 grid md:grid-cols-3 gap-6">
                 ${renderDraftListsMarkup(draft)}
               </div>
 
               <div class="flex items-center justify-end gap-4 pt-2">
-                <button type="button" id="cancelCharacterBottom" class="btn-iron">Отмена</button>
+                <button type="button" id="cancelCharacterBottom" class="btn-iron">${t('cancel')}</button>
                 <button type="button" id="saveCharacterBtn" class="btn-ember">
-                  ${isEditing ? 'Сохранить изменения' : 'Создать героя'}
+                  ${isEditing ? t('saveChanges') : t('createHeroBtn')}
                 </button>
               </div>
             </div>
