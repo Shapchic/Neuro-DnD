@@ -1,6 +1,15 @@
-import { state } from './state.js';
+import { state, saveActiveSession, saveCampaignCheckpoint } from './state.js';
 import { api } from './api.js';
 import { t } from './i18n.js';
+import { extractImagesFromMasterResponse, normalizeImageSource } from './image_display.js';
+import {
+  computeMaxHp,
+  getRaceName,
+  getClassName,
+  getClassObj,
+  normalizeAbility,
+  saveCharacters,
+} from './characters.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -10,8 +19,251 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-export async function rollDice(sides, onUpdate, isPrivate = false) {
+function nowTime() {
+  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+export function getActiveHero() {
+  const list = state.characters || [];
+  return list.find((c) => c.id === state.selectedCharacterId) || list[0] || null;
+}
+
+function persistHeroInventory() {
+  const code = state.user?.user_code || 'guest';
+  saveCharacters(code, state.characters || []);
+}
+
+const MAX_API_WINDOW = 8;
+
+function buildStructuredContext(hero) {
+  const ctx = {
+    location: state.currentSceneCaption || null,
+    active_enemy: state.activeEnemyVisual?.name || null,
+  };
+  if (hero) {
+    const maxHp = computeMaxHp(hero.classId, hero.stats);
+    const curHp = state.heroCurrentHp !== null ? Math.max(0, Math.min(maxHp, state.heroCurrentHp)) : maxHp;
+    ctx.hero = {
+      name: hero.name,
+      race: getRaceName(hero.race),
+      class: getClassName(hero.classId),
+      level: hero.level || 1,
+      hp: curHp,
+      max_hp: maxHp,
+      stats: hero.stats || {},
+      equipped: (hero.inventory || []).filter((i) => i.equipped).map((i) => i.name),
+      traits: hero.traits || [],
+      abilities: (hero.abilities || []).map((a) => (typeof a === 'string' ? a : a?.name)).filter(Boolean),
+    };
+  }
+  return ctx;
+}
+
+function buildCompactHeroIntro(hero) {
+  if (!hero) return null;
+  const maxHp = computeMaxHp(hero.classId, hero.stats);
+  const curHp = state.heroCurrentHp !== null ? Math.max(0, Math.min(maxHp, state.heroCurrentHp)) : maxHp;
+  const equipped = (hero.inventory || [])
+    .filter((i) => i.equipped)
+    .map((i) => i.name)
+    .slice(0, 4)
+    .join(', ');
+  return {
+    role: 'user',
+    content: `[Герой: ${hero.name}, ${getRaceName(hero.race)}, ${getClassName(hero.classId)}, HP ${curHp}/${maxHp}${equipped ? `, снаряжение: ${equipped}` : ''}]`,
+  };
+}
+
+function applyMasterMeta(meta, activeHero, time) {
+  if (!meta || typeof meta !== 'object') return;
+
+  // 1. Здоровье героя (только от Мастера)
+  if (activeHero) {
+    const maxHp = computeMaxHp(activeHero.classId, activeHero.stats);
+    const prevHp = state.heroCurrentHp !== null ? state.heroCurrentHp : maxHp;
+
+    if (typeof meta.hp === 'number' && !Number.isNaN(meta.hp)) {
+      const nextHp = Math.max(0, Math.min(maxHp, Math.round(meta.hp)));
+      state.heroCurrentHp = nextHp;
+      if (nextHp !== prevHp) {
+        const diff = nextHp - prevHp;
+        state.journalEntries.unshift({
+          title: diff < 0 ? `Получен урон (${diff} HP)` : `Восстановлено здоровье (+${diff} HP)`,
+          time,
+        });
+      }
+    } else if (typeof meta.hp_delta === 'number' && !Number.isNaN(meta.hp_delta)) {
+      const delta = Math.round(meta.hp_delta);
+      const nextHp = Math.max(0, Math.min(maxHp, prevHp + delta));
+      state.heroCurrentHp = nextHp;
+      if (delta !== 0) {
+        state.journalEntries.unshift({
+          title: delta < 0 ? `Получен урон (${delta} HP)` : `Восстановлено здоровье (+${delta} HP)`,
+          time,
+        });
+      }
+    }
+
+    if (state.heroCurrentHp === 0 && prevHp > 0) {
+      state.journalEntries.unshift({ title: `${activeHero.name} пал без сознания`, time });
+    }
+  }
+
+  // 2. Проверка кубом, назначенная Мастером
+  if (meta.roll_sides) {
+    const sides = Number(meta.roll_sides);
+    if (sides >= 2 && sides <= 100) {
+      state.pendingCheck = {
+        sides,
+        reason: meta.roll_reason || 'Проверка Мастера',
+        dc: typeof meta.roll_dc === 'number' ? meta.roll_dc : null,
+      };
+    }
+  }
+
+  // 3. Изменение инвентаря и способностей от Мастера (черты всегда фиксированы!)
+  if (activeHero) {
+    let heroChanged = false;
+    const clsObj = getClassObj(activeHero.classId);
+    if (!Array.isArray(activeHero.inventory)) activeHero.inventory = [];
+    if (!Array.isArray(activeHero.abilities)) activeHero.abilities = [];
+
+    const toAdd = Array.isArray(meta.inventory_add)
+      ? meta.inventory_add
+      : typeof meta.inventory_add === 'string' && meta.inventory_add.trim()
+      ? [meta.inventory_add]
+      : meta.inventory_add && typeof meta.inventory_add === 'object'
+      ? [meta.inventory_add]
+      : [];
+
+    toAdd.forEach((rawItem) => {
+      const name = typeof rawItem === 'string' ? rawItem.trim() : rawItem?.name?.trim();
+      if (!name) return;
+      const itemImg = typeof rawItem === 'object' ? rawItem?.image || meta.item_image || null : meta.item_image || null;
+      activeHero.inventory.push({ name, equipped: Boolean(rawItem?.equipped), image: itemImg });
+      if (itemImg) {
+        activeHero.customAbilityImage = itemImg;
+        activeHero.customAbilityLabel = name;
+      }
+      state.journalEntries.unshift({ title: `Получен предмет: ${name}`, time });
+      heroChanged = true;
+    });
+
+    const toRemove = Array.isArray(meta.inventory_remove)
+      ? meta.inventory_remove
+      : typeof meta.inventory_remove === 'string' && meta.inventory_remove.trim()
+      ? [meta.inventory_remove]
+      : [];
+
+    toRemove.forEach((rawName) => {
+      const needle = String(rawName).trim().toLowerCase();
+      if (!needle) return;
+      const idx = activeHero.inventory.findIndex((i) => String(i.name).trim().toLowerCase() === needle);
+      if (idx >= 0) {
+        const [removed] = activeHero.inventory.splice(idx, 1);
+        state.journalEntries.unshift({ title: `Использован предмет: ${removed.name}`, time });
+        heroChanged = true;
+      }
+    });
+
+    const abToAdd = Array.isArray(meta.abilities_add)
+      ? meta.abilities_add
+      : typeof meta.abilities_add === 'string' && meta.abilities_add.trim()
+      ? [meta.abilities_add]
+      : meta.abilities_add && typeof meta.abilities_add === 'object'
+      ? [meta.abilities_add]
+      : [];
+
+    abToAdd.forEach((rawAb) => {
+      const normAb = normalizeAbility(rawAb, meta.ability_image || clsObj.abilityImage);
+      if (!normAb) return;
+      activeHero.abilities.unshift(normAb);
+      if (normAb.image) {
+        activeHero.customAbilityImage = normAb.image;
+        activeHero.customAbilityLabel = normAb.name;
+      }
+      state.journalEntries.unshift({ title: `Получена способность: ${normAb.name}`, time });
+      heroChanged = true;
+    });
+
+    const abToRemove = Array.isArray(meta.abilities_remove)
+      ? meta.abilities_remove
+      : typeof meta.abilities_remove === 'string' && meta.abilities_remove.trim()
+      ? [meta.abilities_remove]
+      : [];
+
+    abToRemove.forEach((rawName) => {
+      const needle = String(rawName).trim().toLowerCase();
+      if (!needle) return;
+      const idx = activeHero.abilities.findIndex((a) => String(a?.name || a).trim().toLowerCase() === needle);
+      if (idx >= 0) {
+        const [removed] = activeHero.abilities.splice(idx, 1);
+        state.journalEntries.unshift({ title: `Утрачена способность: ${removed?.name || removed}`, time });
+        heroChanged = true;
+      }
+    });
+
+    if (typeof meta.ability_image === 'string' && meta.ability_image.trim() && abToAdd.length === 0) {
+      activeHero.customAbilityImage = meta.ability_image.trim();
+      heroChanged = true;
+    }
+
+    if (heroChanged) {
+      persistHeroInventory();
+    }
+  }
+
+  // 4. Инициатива (боевой порядок)
+  if (Array.isArray(meta.initiative)) {
+    state.initiativeOrder = meta.initiative
+      .filter((entry) => entry && entry.name)
+      .map((entry) => ({
+        name: String(entry.name),
+        roll: Number(entry.roll ?? 0),
+        is_current: Boolean(entry.is_current),
+      }));
+  } else if (meta.initiative === null) {
+    state.initiativeOrder = [];
+  }
+
+  // 5. Записи в журнал
+  const journalItems = Array.isArray(meta.journal)
+    ? meta.journal
+    : typeof meta.journal === 'string' && meta.journal.trim()
+    ? [meta.journal]
+    : [];
+  journalItems.forEach((entry) => {
+    const title = String(entry).trim();
+    if (title) state.journalEntries.unshift({ title, time });
+  });
+
+  // 6. Локация и иллюстрация сцены
+  if (typeof meta.location === 'string' && meta.location.trim()) {
+    state.currentSceneCaption = meta.location.trim();
+  }
+  const nextImg = meta.location_image || meta.enemy_image || meta.image;
+  if (typeof nextImg === 'string' && nextImg.trim()) {
+    state.currentSceneImage = nextImg.trim();
+  }
+}
+
+function formatServerError(error) {
+  const msg = String(error?.message || 'Неизвестная ошибка');
+  if (/timeout|504/i.test(msg)) {
+    return 'Мастер слишком долго отвечает (таймаут). Попробуй повторить ход чуть позже.';
+  }
+  if (/503|failed to connect|fetch/i.test(msg)) {
+    return 'Сервер Мастера сейчас недоступен. Проверь подключение к сервису и попробуй снова.';
+  }
+  return `Ошибка связи с сервером: ${msg}`;
+}
+
+export async function rollDice(sides, onUpdate, isPrivate = false, checkContext = null) {
+  if (state.isRolling) return;
   state.isRolling = true;
+  if (checkContext) {
+    state.pendingCheck = null;
+  }
   onUpdate();
 
   let result;
@@ -22,18 +274,27 @@ export async function rollDice(sides, onUpdate, isPrivate = false) {
     result = Math.floor(Math.random() * sides) + 1;
   }
 
-  const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const activeHero = (state.characters || []).find((c) => c.id === state.selectedCharacterId);
+  const timestamp = nowTime();
+  const activeHero = getActiveHero();
   const player = activeHero?.name || state.user?.username || 'Игрок';
 
-  state.diceRoll = { sides, result, isPrivate, timestamp, player };
+  state.diceRoll = {
+    sides,
+    result,
+    isPrivate,
+    timestamp,
+    player,
+    reason: checkContext?.reason || null,
+    dc: checkContext?.dc ?? null,
+  };
   state.isRolling = false;
 
   if (!isPrivate) {
     const critTag = sides === 20 && result === 20 ? ' (КРИТ!)' : sides === 20 && result === 1 ? ' (ПРОВАЛ!)' : '';
+    const reasonPart = checkContext?.reason ? ` (${checkContext.reason})` : '';
     state.chatMessages.push({
       id: Date.now(),
-      text: `${player} ${t('rolled')} d${sides}: ${result}${critTag}`,
+      text: `${player} ${t('rolled')} d${sides}${reasonPart}: ${result}${critTag}`,
       sender: 'system',
       timestamp,
     });
@@ -44,35 +305,47 @@ export async function rollDice(sides, onUpdate, isPrivate = false) {
       });
     }
   }
+
+  saveActiveSession();
+  saveCampaignCheckpoint();
   onUpdate();
+
+  // Если бросок был по запросу Мастера — сразу отправляем результат обратно, чтобы сюжет продолжился
+  if (checkContext && !isPrivate && state.currentCampaign?.id) {
+    const dcText = checkContext.dc ? ` против СЛ ${checkContext.dc}` : '';
+    const autoAction = `Результат проверки «${checkContext.reason}» (d${sides}): выпало ${result}${dcText}.`;
+    await sendAction(autoAction, onUpdate);
+  }
 }
 
 export function sendChatMessage(text, onUpdate) {
   const message = text.trim();
   if (!message) return;
 
-  const activeHero = (state.characters || []).find((c) => c.id === state.selectedCharacterId);
+  const activeHero = getActiveHero();
   state.chatMessages.push({
     id: Date.now(),
     text: message,
     sender: activeHero?.name || state.user?.username || 'Игрок',
-    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    timestamp: nowTime(),
   });
+  saveActiveSession();
   onUpdate();
 }
 
 export async function sendAction(text, onUpdate) {
   const action = text.trim();
-  if (!action) return;
+  if (!action || state.isRolling) return;
 
-  const activeHero = (state.characters || []).find((c) => c.id === state.selectedCharacterId);
+  const activeHero = getActiveHero();
   const senderName = activeHero?.name || state.user?.username || 'Игрок';
-  const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const time = nowTime();
 
   state.chatMessages.push({ id: Date.now(), text: action, sender: senderName, timestamp: time });
   state.sceneHistory.push({ role: 'user', content: action, sender: senderName, time });
 
   state.isRolling = true;
+  saveActiveSession();
   onUpdate();
 
   try {
@@ -81,73 +354,87 @@ export async function sendAction(text, onUpdate) {
     }
 
     const campaignId = state.currentCampaign.id;
-    const messagesForApi = state.sceneHistory
+
+    // Сохраняем ход игрока в серверный журнал (не ждём блокируя UI)
+    api.addJournalEntry(campaignId, 'user', action).catch(() => {});
+
+    // Отправляем в модель только скользящее окно последних реплик + структурированный context
+    const historyMessages = state.sceneHistory
       .filter((h) => h.role === 'user' || h.role === 'assistant')
+      .slice(-MAX_API_WINDOW)
       .map((h) => ({ role: h.role, content: h.content }));
 
-    const response = await api.getAiCompletion(campaignId, messagesForApi);
+    const isOpeningTurn = state.sceneHistory.filter((h) => h.role === 'user').length <= 1;
+    const introMsg = isOpeningTurn ? buildCompactHeroIntro(activeHero) : null;
+    const messagesForApi = introMsg ? [introMsg, ...historyMessages] : historyMessages;
+    const structuredContext = buildStructuredContext(activeHero);
+
+    const response = await api.getAiCompletion(campaignId, messagesForApi, structuredContext);
+    const replyTime = nowTime();
+    const normalizedImg = normalizeImageSource(
+      response.image || response.meta?.location_image || response.meta?.enemy_image || response.meta?.image
+    );
     const assistantMessage = {
       role: 'assistant',
       content: response.text,
-      image: response.image || null,
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      image: normalizedImg || null,
+      time: replyTime,
     };
 
-    if (response.image) {
-      state.currentSceneImage = response.image;
-      state.currentSceneCaption = 'Сцена кампании';
-    }
-
-    // Обработка метаданных от сервера (HP, требуемая проверка)
-    if (response.meta) {
-      if (typeof response.meta.hp === 'number') {
-        state.heroCurrentHp = Math.max(0, response.meta.hp);
-      } else if (typeof response.meta.hp_delta === 'number' && state.heroCurrentHp !== null) {
-        state.heroCurrentHp = Math.max(0, state.heroCurrentHp + response.meta.hp_delta);
-      }
-      if (response.meta.roll_sides) {
-        state.pendingCheck = {
-          sides: Number(response.meta.roll_sides),
-          reason: response.meta.roll_reason || 'Проверка Мастера',
-        };
-      }
-    }
+    applyMasterMeta(response.meta, activeHero, replyTime);
+    extractImagesFromMasterResponse(response);
 
     state.sceneHistory.push(assistantMessage);
+    api.addJournalEntry(campaignId, 'assistant', response.text).catch(() => {});
     state.chatMessages.push({
       id: Date.now(),
       text: response.text,
       sender: 'Мастер',
-      timestamp: assistantMessage.time,
+      timestamp: replyTime,
     });
   } catch (error) {
-    const errTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    state.sceneHistory.push({ role: 'system', content: `Ошибка связи с сервером: ${error.message}`, time: errTime });
+    const errTime = nowTime();
+    const readable = formatServerError(error);
+    state.sceneHistory.push({ role: 'system', content: readable, time: errTime });
     state.chatMessages.push({
       id: Date.now(),
-      text: `Ошибка: ${error.message}`,
+      text: readable,
       sender: 'system',
       timestamp: errTime,
     });
   } finally {
     state.isRolling = false;
+    saveActiveSession();
+    saveCampaignCheckpoint();
     onUpdate();
   }
+}
+
+export function renderHeroInventoryMarkup(activeHero = getActiveHero()) {
+  if (!activeHero || !Array.isArray(activeHero.inventory) || activeHero.inventory.length === 0) {
+    return `<li class="italic text-[#7f786d]">${t('emptyWord')}</li>`;
+  }
+  return activeHero.inventory
+    .map(
+      (item) =>
+        `<li class="truncate"><span class="${item.equipped ? 'text-[#c88b3a]' : 'text-[#7c8c84]'} mr-1.5">${item.equipped ? '◆' : '◇'}</span>${escapeHtml(item.name)}</li>`
+    )
+    .join('');
 }
 
 export function renderSceneHistoryMarkup() {
   const items = state.sceneHistory || [];
   const entriesHtml =
     items.length === 0
-      ? `<div class="text-center py-14 font-lore italic text-lg text-[#8b8579]">${t('sceneDescription')} — напиши первое действие ниже...</div>`
+      ? `<div class="text-center py-14 font-lore italic text-lg text-[#8b8579]">${t('sceneDescription')} — ${t('scenePromptHint')}</div>`
       : items
           .map((scene) => {
             if (scene.role === 'assistant') {
               return `
                 <div class="mb-5 pl-4 border-l-2 border-[#c88b3a]/60">
-                  <div class="font-display text-[10px] uppercase tracking-[0.2em] text-[#c88b3a] mb-1">Мастер ${scene.time ? `• ${escapeHtml(scene.time)}` : ''}</div>
+                  <div class="font-display text-[10px] uppercase tracking-[0.2em] text-[#c88b3a] mb-1">${t('masterLabel')} ${scene.time ? `• ${escapeHtml(scene.time)}` : ''}</div>
                   <p class="font-lore text-lg sm:text-xl text-[#efe7d6] leading-relaxed whitespace-pre-line">${escapeHtml(scene.content)}</p>
-                  ${scene.image ? `<img src="${escapeHtml(scene.image)}" alt="Сцена" class="mt-3 w-full max-h-72 object-cover border border-[#c88b3a]/30">` : ''}
+                  ${scene.image ? `<img src="${escapeHtml(scene.image)}" alt="Сцена" data-scene-inline-img="${escapeHtml(scene.image)}" class="mt-3 w-full max-h-72 object-cover border border-[#c88b3a]/30 cursor-pointer hover:border-[#c88b3a]/70 transition-colors" />` : ''}
                 </div>`;
             }
             if (scene.role === 'system') {
@@ -177,7 +464,7 @@ export function renderSceneHistoryMarkup() {
 export function renderChatMessagesMarkup() {
   const msgs = state.chatMessages || [];
   if (msgs.length === 0) {
-    return `<div class="text-xs italic text-[#7f786d]">Сообщений пока нет</div>`;
+    return `<div class="text-xs italic text-[#7f786d]">${t('noMessagesYet')}</div>`;
   }
   return msgs
     .map(
@@ -196,15 +483,15 @@ export function renderDiceResultMarkup() {
   const pendingHtml = pending
     ? `
       <div class="p-3 bg-[#17130f] border border-[#c88b3a]/60 space-y-2.5">
-        <div class="text-[11px] font-display uppercase tracking-[0.14em] text-[#ffcf7a]">${escapeHtml(pending.reason)}</div>
-        <button type="button" id="rollPendingCheckBtn" data-pending-sides="${pending.sides}" class="btn-ember w-full !py-2 !text-xs">
-          Бросить d${pending.sides}
+        <div class="text-[11px] font-display uppercase tracking-[0.14em] text-[#ffcf7a]">${escapeHtml(pending.reason)}${pending.dc ? ` (${t('dcShort')} ${pending.dc})` : ''}</div>
+        <button type="button" id="rollPendingCheckBtn" data-pending-sides="${pending.sides}" class="btn-ember w-full !py-2 !text-xs" ${state.isRolling ? 'disabled' : ''}>
+          ${t('rollWord')} d${pending.sides}
         </button>
       </div>`
     : `
       <div class="p-3 bg-[#0e1014]/90 border border-[#c88b3a]/15 text-center space-y-1">
-        <div class="text-[11px] font-display uppercase tracking-[0.16em] text-[#8b8579]">Ожидание Мастера</div>
-        <p class="font-lore italic text-sm text-[#756f66]">Бросок куба откроется, когда Мастер назначит проверку</p>
+        <div class="text-[11px] font-display uppercase tracking-[0.16em] text-[#8b8579]">${t('awaitingMaster')}</div>
+        <p class="font-lore italic text-sm text-[#756f66]">${t('awaitingMasterDesc')}</p>
       </div>`;
 
   if (!state.diceRoll) {
@@ -217,9 +504,9 @@ export function renderDiceResultMarkup() {
     <div class="space-y-2.5">
       ${pendingHtml}
       <div class="text-center p-3 bg-[#0e1014] border ${isCrit ? 'border-[#ffcf7a]' : isFail ? 'border-[#b53838]' : 'border-[#c88b3a]/35'}">
-        <div class="text-[10px] uppercase tracking-[0.16em] text-[#8b8579] mb-0.5">Последний бросок</div>
+        <div class="text-[10px] uppercase tracking-[0.16em] text-[#8b8579] mb-0.5">${escapeHtml(state.diceRoll.reason || t('lastRoll'))}</div>
         <div class="font-display text-3xl ${isCrit ? 'text-[#ffcf7a]' : isFail ? 'text-[#e07070]' : 'text-[#c88b3a]'}">${state.diceRoll.result}</div>
-        <div class="text-[11px] text-[#9c9484] mt-0.5">d${state.diceRoll.sides} &bull; ${escapeHtml(state.diceRoll.timestamp)}</div>
+        <div class="text-[11px] text-[#9c9484] mt-0.5">d${state.diceRoll.sides}${state.diceRoll.dc ? ` / ${t('dcShort')} ${state.diceRoll.dc}` : ''} &bull; ${escapeHtml(state.diceRoll.timestamp)}</div>
       </div>
     </div>`;
 }
@@ -230,11 +517,11 @@ export function renderJournalMarkup() {
     return `
       <div class="p-2.5 bg-[#0e1014] border border-[#c88b3a]/15">
         <div class="font-display text-xs text-[#c88b3a]">${t('campaignStart')}</div>
-        <div class="text-[10px] text-[#7f786d]">Только что</div>
+        <div class="text-[10px] text-[#7f786d]">${t('justNow')}</div>
       </div>`;
   }
   return entries
-    .slice(0, 8)
+    .slice(0, 10)
     .map(
       (e) => `
       <div class="p-2.5 bg-[#0e1014] border border-[#c88b3a]/15">

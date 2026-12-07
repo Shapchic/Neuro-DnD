@@ -38,8 +38,19 @@ export const api = {
 
   getCampaigns: () => api.fetchJSON('/campaigns'),
 
+  getCampaignDetails: (campaignId) => api.fetchJSON(`/campaigns/${campaignId}`),
+
   createCampaign: (name, tone, difficulty) =>
     api.fetchJSON('/campaigns', { method: 'POST', body: { name, tone, difficulty } }),
+
+  addJournalEntry: (campaignId, role, content) =>
+    api.fetchJSON(`/campaigns/${campaignId}/journal`, {
+      method: 'POST',
+      body: { message: { role, content } },
+    }),
+
+  saveServerCheckpoint: (campaignId) =>
+    api.fetchJSON(`/campaigns/${campaignId}/checkpoint`, { method: 'POST' }),
 
   deleteCampaign: (campaignId) =>
     api.fetchJSON(`/campaigns/${campaignId}`, { method: 'DELETE' }),
@@ -50,10 +61,15 @@ export const api = {
   updateAvatar: (avatar_url) =>
     api.fetchJSON('/users/profile', { method: 'PUT', body: { avatar_url } }),
 
-  getAiCompletion: (campaignId, messages) =>
+  getUserSettings: () => api.fetchJSON('/users/settings'),
+
+  updateUserSettings: (theme, language) =>
+    api.fetchJSON('/users/settings', { method: 'PUT', body: { theme, language } }),
+
+  getAiCompletion: (campaignId, messages, context = null) =>
     api.fetchJSON('/ai/complete', {
       method: 'POST',
-      body: { campaign_id: campaignId, messages },
+      body: context ? { campaign_id: campaignId, messages, context } : { campaign_id: campaignId, messages },
     }),
 
   createRoom: (isPublic, name) =>
@@ -63,6 +79,8 @@ export const api = {
     api.fetchJSON('/rooms/join', { method: 'POST', body: { room_code: roomCode } }),
 
   getRoomDetails: (roomCode) => api.fetchJSON(`/rooms/${roomCode}`),
+
+  getPublicRooms: () => api.fetchJSON('/rooms/public'),
 
   rollDice: (sides) =>
     api.fetchJSON('/dice/roll', { method: 'POST', body: { sides } }),
