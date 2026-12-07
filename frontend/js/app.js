@@ -3,14 +3,48 @@ import {
   storage,
   applyTheme,
   loadSavedPreferences,
-  saveThemePreferences,
+  saveScenePreference,
+  saveAudioPreferences,
   saveLanguagePreference,
+  saveActiveSession,
+  loadActiveSession,
 } from './state.js';
 import { api } from './api.js';
-import { t, themePresets } from './i18n.js';
-import { pages } from './pages.js';
-import { rollDice, sendAction, sendChatMessage } from './game.js';
+import { t, HERO_SCENES } from './i18n.js';
+import {
+  pages,
+  TUTORIAL_NOTES,
+  renderTutorialNotesMarkup,
+  renderProfileSheetMarkup,
+  renderDraftAvatarMarkup,
+  renderDraftTagsMarkup,
+  renderDraftStatsMarkup,
+  renderDraftListsMarkup,
+} from './pages.js';
+import {
+  rollDice,
+  sendAction,
+  sendChatMessage,
+  renderSceneHistoryMarkup,
+  renderChatMessagesMarkup,
+  renderDiceResultMarkup,
+  renderJournalMarkup,
+} from './game.js';
+import { getCurrentSceneImage, openImageLightbox } from './image_display.js';
 import { openDiceModal, openSettingsModal } from './components/modals.js';
+import { showToast } from './components/toast.js';
+import { sound } from './audio.js';
+import {
+  CLASSES,
+  STAT_META,
+  TOTAL_STAT_POINTS,
+  computeMaxHp,
+  loadCharacters,
+  saveCharacters,
+  createEmptyDraft,
+  getRaceName,
+  getClassName,
+} from './characters.js';
 
 function qs(sel, root = document) {
   return root.querySelector(sel);
@@ -21,34 +55,92 @@ function on(id, evt, handler) {
   if (el) el.addEventListener(evt, handler);
 }
 
-function go(page) {
+const RESTORABLE_PAGES = new Set([
+  'landing',
+  'login',
+  'register',
+  'new-game',
+  'join-room',
+  'saved-campaigns',
+  'profile',
+  'create-character',
+  'lobby',
+  'game',
+  'settings',
+  'tutorial',
+]);
+
+function getPageFromHash() {
+  const raw = window.location.hash.replace(/^#\/?/, '').trim();
+  if (!raw || !RESTORABLE_PAGES.has(raw)) return null;
+  if (!state.user && ['new-game', 'saved-campaigns', 'profile', 'create-character', 'lobby', 'game'].includes(raw)) {
+    return 'login';
+  }
+  if (raw === 'create-character' && !state.characterDraft) {
+    state.characterDraft = createEmptyDraft('knight');
+  }
+  if ((raw === 'lobby' || raw === 'game') && !state.currentRoom && !state.currentCampaign) {
+    return 'landing';
+  }
+  return raw;
+}
+
+function go(page, updateHash = true) {
   state.currentPage = page;
-  render();
+  saveActiveSession();
+  if (updateHash && window.location.hash !== `#${page}`) {
+    window.location.hash = `#${page}`;
+  }
+  window.scrollTo(0, 0);
+  render(true);
 }
 
 async function handleStartCampaign(form) {
-  const name = form.querySelector('textarea').value.trim();
-  const tone = form.querySelector('#toneSelect').value;
-  const difficulty = form.querySelector('input[name="difficulty"]:checked').value;
+  const titleInput = form.querySelector('#campaignTitle');
+  const plotInput = form.querySelector('#campaignPlot');
+  const title = titleInput ? titleInput.value.trim() : '';
+  const plot = plotInput ? plotInput.value.trim() : '';
+  const tone = form.querySelector('input[name="tone"]:checked')?.value || 'dark_fantasy';
+  const difficulty = form.querySelector('input[name="difficulty"]:checked')?.value || 'medium';
+  const isPublic = (form.querySelector('input[name="roomVisibility"]:checked')?.value || 'public') === 'public';
+  const chosenHeroId = form.querySelector('input[name="heroId"]:checked')?.value || null;
 
-  if (!name) {
-    alert('Введите название или завязку кампании.');
+  if (!state.characters || state.characters.length === 0 || !chosenHeroId) {
+    showToast('Сначала создай и выбери персонажа для похода.', 'error');
     return;
   }
 
+  if (!title) {
+    showToast('Введите название кампании.', 'error');
+    return;
+  }
+
+  state.selectedCharacterId = chosenHeroId;
+
   try {
-    const newCampaign = await api.createCampaign(name, tone, difficulty);
+    sound.playClick();
+    const newCampaign = await api.createCampaign(title, tone, difficulty);
     state.currentCampaign = newCampaign;
-    const newRoom = await api.createRoom(true, newCampaign.name);
+    state.campaigns = await api.getCampaigns().catch(() => state.campaigns);
+
+    const newRoom = await api.createRoom(isPublic, newCampaign.name);
     state.currentRoom = newRoom;
+    state.isLobbyReady = false;
+    state.lobbyMessages = [];
+    state.sceneHistory = plot ? [{ role: 'assistant', content: plot }] : [];
+
+    showToast('Комната создана. Можно звать спутников.', 'success');
     go('lobby');
   } catch (error) {
-    alert(`${t('error')}: ${error.message}`);
+    showToast(`${t('error')}: ${error.message}`, 'error');
   }
 }
 
 async function handleJoinRoom(roomId) {
-  if (!state.user) return go('login');
+  if (!state.user) {
+    showToast('Сначала войдите в аккаунт.', 'info');
+    return go('login');
+  }
   const code = roomId.trim().toUpperCase();
   if (!code) return;
 
@@ -57,8 +149,82 @@ async function handleJoinRoom(roomId) {
     state.currentRoom = await api.getRoomDetails(code);
     go('lobby');
   } catch (error) {
-    alert(`${t('error')}: ${error.message}`);
+    showToast(`${t('error')}: ${error.message}`, 'error');
   }
+}
+
+function syncUserCharacters() {
+  const code = state.user?.user_code || 'guest';
+  state.characters = loadCharacters(code);
+  if (!state.characters.some((c) => c.id === state.selectedCharacterId)) {
+    state.selectedCharacterId = state.characters[0]?.id || null;
+  }
+}
+
+function persistCharacters() {
+  const code = state.user?.user_code || 'guest';
+  saveCharacters(code, state.characters);
+}
+
+function openCharacterCreator(existingId = null, returnPage = 'profile') {
+  state.characterReturnPage = returnPage;
+  if (existingId) {
+    const found = state.characters.find((c) => c.id === existingId);
+    if (!found) return;
+    state.characterDraft = JSON.parse(JSON.stringify(found));
+  } else {
+    state.characterDraft = createEmptyDraft('knight');
+  }
+  go('create-character');
+}
+
+function handleSaveCharacter() {
+  const draft = state.characterDraft;
+  if (!draft) return;
+
+  const name = (draft.name || '').trim();
+  if (!name) {
+    showToast('Введи имя персонажа перед сохранением.', 'error');
+    return;
+  }
+
+  const normalized = {
+    ...draft,
+    id: draft.id || `char_${Date.now()}`,
+    name,
+    description: (draft.description || '').trim(),
+  };
+
+  const existingIdx = state.characters.findIndex((c) => c.id === normalized.id);
+  if (existingIdx >= 0) {
+    state.characters[existingIdx] = normalized;
+    showToast(`Персонаж «${name}» обновлён.`, 'success');
+  } else {
+    state.characters.unshift(normalized);
+    showToast(`Персонаж «${name}» создан.`, 'success');
+  }
+
+  state.selectedCharacterId = normalized.id;
+  state.characterDraft = null;
+  persistCharacters();
+
+  const targetPage = state.characterReturnPage || 'profile';
+  state.characterReturnPage = 'profile';
+  go(targetPage);
+}
+
+function handleDeleteCharacter(charId) {
+  const target = state.characters.find((c) => c.id === charId);
+  if (!target) return;
+  if (!confirm(`Удалить персонажа «${target.name}»?`)) return;
+
+  state.characters = state.characters.filter((c) => c.id !== charId);
+  if (state.selectedCharacterId === charId) {
+    state.selectedCharacterId = state.characters[0]?.id || null;
+  }
+  persistCharacters();
+  showToast(`Персонаж «${target.name}» удалён.`, 'info');
+  render(false);
 }
 
 async function handleLogin(form) {
@@ -71,40 +237,142 @@ async function handleLogin(form) {
     storage.saveUserCode(user_code);
     state.user = profile;
     state.campaigns = await api.getCampaigns().catch(() => []);
+    syncUserCharacters();
+    showToast(`С возвращением, ${profile.username}.`, 'success');
     go('landing');
   } catch (error) {
-    alert(`${t('error')}: ${error.message}`);
+    showToast(`${t('error')}: ${error.message}`, 'error');
+  }
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/;
+const USERNAME_RE = /^[a-zA-Zа-яА-ЯёЁ0-9_-]{3,24}$/;
+
+function getKnownUsernames() {
+  try {
+    const raw = localStorage.getItem('neuro_dnd_known_usernames');
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberUsername(username) {
+  const list = getKnownUsernames();
+  const low = username.toLowerCase();
+  if (!list.includes(low)) {
+    list.push(low);
+    localStorage.setItem('neuro_dnd_known_usernames', JSON.stringify(list));
+  }
+}
+
+function validateUsernameValue(raw) {
+  const val = raw.trim();
+  if (!val) return { ok: false, msg: 'Введите никнейм.' };
+  if (val.length < 3) return { ok: false, msg: 'Минимум 3 символа.' };
+  if (val.length > 24) return { ok: false, msg: 'Максимум 24 символа.' };
+  if (!USERNAME_RE.test(val)) return { ok: false, msg: 'Только буквы, цифры, «_» и «-» (без пробелов).' };
+  if (getKnownUsernames().includes(val.toLowerCase())) {
+    return { ok: false, msg: 'Этот никнейм уже занят.' };
+  }
+  return { ok: true, msg: 'Никнейм свободен и подходит.' };
+}
+
+function validateEmailValue(raw) {
+  const val = raw.trim();
+  if (!val) return { ok: false, msg: 'Введите адрес электронной почты.' };
+  if (!EMAIL_RE.test(val)) return { ok: false, msg: 'Некорректный формат email (пример: hero@mail.ru).' };
+  return { ok: true, msg: 'Корректный формат почты.' };
+}
+
+function getPasswordStrength(pwd) {
+  if (!pwd) return { score: 0, label: 'Минимум 6 символов (лучше с цифрами и заглавными)', color: 'transparent', pct: 0 };
+  if (pwd.length < 6) return { score: 1, label: 'Слишком короткий пароль (минимум 6 символов)', color: '#c44545', pct: 25 };
+  let score = 1;
+  if (pwd.length >= 8) score += 1;
+  if (/[A-ZА-ЯЁ]/.test(pwd) && /[a-zа-яё]/.test(pwd)) score += 1;
+  if (/\d/.test(pwd)) score += 1;
+  if (/[^a-zA-Zа-яА-ЯёЁ0-9]/.test(pwd)) score += 1;
+  if (score <= 2) return { score: 2, label: 'Слабый пароль — добавь цифры или заглавные буквы', color: '#c44545', pct: 40 };
+  if (score === 3) return { score: 3, label: 'Средний пароль', color: '#c88b3a', pct: 70 };
+  return { score: 4, label: 'Надёжный пароль', color: '#6e9e6e', pct: 100 };
+}
+
+function setFieldFeedback(inputEl, hintEl, ok, msg) {
+  if (inputEl) {
+    inputEl.classList.toggle('ds-input--valid', ok);
+    inputEl.classList.toggle('ds-input--invalid', !ok);
+  }
+  if (hintEl) {
+    hintEl.textContent = msg;
+    hintEl.className = `field-hint ${ok ? 'field-hint--ok' : 'field-hint--err'}`;
   }
 }
 
 async function handleRegister(form) {
+  const username = form.username.value.trim();
   const email = form.email.value.trim();
-  const password = form.password.value.trim();
-  const confirm = form.confirmPassword.value.trim();
-  const username = email.split('@')[0];
+  const password = form.password.value;
+  const confirm = form.confirmPassword.value;
 
-  if (!email || !password || password !== confirm) {
-    alert('Проверьте правильность заполнения полей.');
+  const uCheck = validateUsernameValue(username);
+  if (!uCheck.ok) {
+    setFieldFeedback(qs('#regUsername'), qs('#regUsernameHint'), false, uCheck.msg);
+    showToast(uCheck.msg, 'error');
+    return;
+  }
+
+  const eCheck = validateEmailValue(email);
+  if (!eCheck.ok) {
+    setFieldFeedback(qs('#regEmail'), qs('#regEmailHint'), false, eCheck.msg);
+    showToast(eCheck.msg, 'error');
+    return;
+  }
+
+  if (password.length < 6) {
+    showToast('Пароль должен быть не короче 6 символов.', 'error');
+    return;
+  }
+
+  if (password !== confirm) {
+    setFieldFeedback(qs('#regConfirm'), qs('#regConfirmHint'), false, 'Пароли не совпадают.');
+    showToast('Пароли не совпадают.', 'error');
     return;
   }
 
   try {
     const { user_code, profile } = await api.register(username, email, password);
+    rememberUsername(username);
     storage.saveUserCode(user_code);
     state.user = profile;
     state.campaigns = [];
+    syncUserCharacters();
+    showToast(`Аккаунт «${username}» создан. Добро пожаловать к костру.`, 'success');
     go('landing');
   } catch (error) {
-    alert(`${t('error')}: ${error.message}`);
+    const rawMsg = error.message || '';
+    if (/email/i.test(rawMsg)) {
+      setFieldFeedback(qs('#regEmail'), qs('#regEmailHint'), false, 'Этот email уже зарегистрирован.');
+      showToast('Этот email уже зарегистрирован.', 'error');
+    } else if (/username/i.test(rawMsg)) {
+      setFieldFeedback(qs('#regUsername'), qs('#regUsernameHint'), false, 'Этот никнейм уже занят.');
+      showToast('Этот никнейм уже занят.', 'error');
+    } else {
+      showToast(`${t('error')}: ${rawMsg}`, 'error');
+    }
   }
 }
 
 function handleLogout() {
   storage.removeUserCode();
   state.user = null;
+  state.characters = [];
+  state.selectedCharacterId = null;
+  state.characterDraft = null;
   state.campaigns = [];
   state.currentRoom = null;
   state.currentCampaign = null;
+  showToast('Вы вышли из аккаунта.', 'info');
   go('landing');
 }
 
@@ -114,9 +382,10 @@ async function handleChangeAvatar() {
 
   try {
     state.user = await api.updateAvatar(newAvatarUrl.trim());
+    showToast('Аватар обновлён.', 'success');
     render();
   } catch (error) {
-    alert(`${t('error')}: ${error.message}`);
+    showToast(`${t('error')}: ${error.message}`, 'error');
   }
 }
 
@@ -126,9 +395,10 @@ async function handleChangeUsername() {
 
   try {
     state.user = await api.updateProfile(newUsername.trim());
+    showToast('Имя героя обновлено.', 'success');
     render();
   } catch (error) {
-    alert(`${t('error')}: ${error.message}`);
+    showToast(`${t('error')}: ${error.message}`, 'error');
   }
 }
 
@@ -140,7 +410,7 @@ async function handleSelectCampaign(campaignId) {
     state.currentRoom = await api.createRoom(true, found.name);
     go('lobby');
   } catch (error) {
-    alert(`${t('error')}: ${error.message}`);
+    showToast(`${t('error')}: ${error.message}`, 'error');
   }
 }
 
@@ -149,9 +419,10 @@ async function handleDeleteCampaign(campaignId) {
   try {
     await api.deleteCampaign(campaignId);
     state.campaigns = await api.getCampaigns();
+    showToast('Кампания удалена.', 'info');
     render();
   } catch (error) {
-    alert(`${t('error')}: ${error.message}`);
+    showToast(`${t('error')}: ${error.message}`, 'error');
   }
 }
 
@@ -175,28 +446,149 @@ function bindEvents() {
   on('doLogout', 'click', handleLogout);
   on('back', 'click', () => go('landing'));
 
+  document.querySelectorAll('[data-landing-nav]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const target = el.getAttribute('data-landing-nav');
+      if (target === 'new-game') {
+        if (!state.user) {
+          showToast('Войдите в аккаунт, чтобы начать кампанию.', 'info');
+          return go('login');
+        }
+        return go('new-game');
+      }
+      if (target === 'join-room') return go('join-room');
+      if (target === 'continue') {
+        if (!state.user) {
+          showToast('Войдите в аккаунт, чтобы открыть хроники.', 'info');
+          return go('login');
+        }
+        return state.campaigns && state.campaigns.length > 0 ? go('saved-campaigns') : go('new-game');
+      }
+      if (target === 'profile') {
+        if (!state.user) {
+          showToast('Войдите в аккаунт, чтобы открыть профиль.', 'info');
+          return go('login');
+        }
+        return go('profile');
+      }
+    });
+  });
+
   // Авторизация
   const lf = qs('#loginForm');
   if (lf) lf.addEventListener('submit', (e) => { e.preventDefault(); handleLogin(lf); });
   const rf = qs('#registerForm');
-  if (rf) rf.addEventListener('submit', (e) => { e.preventDefault(); handleRegister(rf); });
+  if (rf) {
+    rf.addEventListener('submit', (e) => { e.preventDefault(); handleRegister(rf); });
+
+    const uInput = qs('#regUsername');
+    const uHint = qs('#regUsernameHint');
+    if (uInput) {
+      uInput.addEventListener('input', () => {
+        const res = validateUsernameValue(uInput.value);
+        setFieldFeedback(uInput, uHint, res.ok, res.msg);
+      });
+    }
+
+    const eInput = qs('#regEmail');
+    const eHint = qs('#regEmailHint');
+    if (eInput) {
+      eInput.addEventListener('input', () => {
+        const res = validateEmailValue(eInput.value);
+        setFieldFeedback(eInput, eHint, res.ok, res.msg);
+      });
+    }
+
+    const pInput = qs('#regPassword');
+    const pBar = qs('#regPassBar');
+    const pHint = qs('#regPassHint');
+    const cInput = qs('#regConfirm');
+    const cHint = qs('#regConfirmHint');
+
+    const updateConfirm = () => {
+      if (!cInput || !cInput.value) {
+        if (cHint) cHint.textContent = '';
+        return;
+      }
+      const match = pInput && pInput.value === cInput.value;
+      setFieldFeedback(cInput, cHint, match, match ? 'Пароли совпадают.' : 'Пароли не совпадают.');
+    };
+
+    if (pInput) {
+      pInput.addEventListener('input', () => {
+        const st = getPasswordStrength(pInput.value);
+        if (pBar) {
+          pBar.style.width = `${st.pct}%`;
+          pBar.style.backgroundColor = st.color;
+        }
+        if (pHint) {
+          pHint.textContent = st.label;
+          pHint.className = `field-hint ${st.score >= 3 ? 'field-hint--ok' : st.score > 0 ? 'field-hint--err' : 'field-hint--muted'}`;
+        }
+        updateConfirm();
+      });
+    }
+
+    if (cInput) {
+      cInput.addEventListener('input', updateConfirm);
+    }
+  }
   on('goRegister', 'click', () => go('register'));
   on('goLogin', 'click', () => go('login'));
 
   // Новая кампания
   const ngf = qs('#newGameForm');
-  if (ngf) ngf.addEventListener('submit', (e) => { e.preventDefault(); handleStartCampaign(ngf); });
+  if (ngf) {
+    ngf.addEventListener('submit', (e) => { e.preventDefault(); handleStartCampaign(ngf); });
+
+    ngf.querySelectorAll('[data-plot-tpl]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const titleEl = qs('#campaignTitle');
+        const plotEl = qs('#campaignPlot');
+        if (titleEl) titleEl.value = btn.dataset.tplTitle || '';
+        if (plotEl) plotEl.value = btn.dataset.tplPlot || '';
+        sound.playClick();
+      });
+    });
+
+    ngf.querySelectorAll('input[name="heroId"]').forEach((r) => {
+      r.addEventListener('change', (e) => {
+        state.selectedCharacterId = e.target.value;
+        ngf.querySelectorAll('input[name="heroId"]').forEach((other) => {
+          other.closest('label')?.classList.toggle('hero-roster-card--active', other.checked);
+        });
+      });
+    });
+
+    on('newGameToProfile', 'click', () => go('profile'));
+    on('newGameCreateHeroBtn', 'click', () => openCharacterCreator(null, 'new-game'));
+  }
 
   // Вход в комнату
+  const roomCodeInput = qs('#roomCode');
+  on('joinHeroSelect', 'change', (e) => {
+    state.selectedCharacterId = e.target.value;
+    saveActiveSession();
+  });
   on('joinByCode', 'click', () => {
-    const roomCodeInput = qs('#roomCode');
     if (roomCodeInput && roomCodeInput.value.trim()) {
       handleJoinRoom(roomCodeInput.value);
+    } else {
+      showToast('Введите 4-значный код комнаты.', 'error');
     }
   });
+  if (roomCodeInput) {
+    roomCodeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        qs('#joinByCode')?.click();
+      }
+    });
+  }
 
   // Сохранённые кампании
   on('toNewGame', 'click', () => go('new-game'));
+  on('toNewGameTop', 'click', () => go('new-game'));
   document.querySelectorAll('[data-action="select-campaign"]').forEach((btn) => {
     btn.addEventListener('click', () => handleSelectCampaign(btn.dataset.id));
   });
@@ -204,60 +596,177 @@ function bindEvents() {
     btn.addEventListener('click', () => handleDeleteCampaign(btn.dataset.id));
   });
 
-  // Лобби
-  let ready = false;
-  const toggleReadyBtn = qs('#toggleReady');
-  if (toggleReadyBtn) {
-    toggleReadyBtn.addEventListener('click', () => {
-      ready = !ready;
-      toggleReadyBtn.textContent = ready ? `${t('ready')} ✓` : t('notReady');
-      toggleReadyBtn.className = `w-full py-3 rounded-lg font-semibold transition-all ${
-        ready ? 'bg-green-600 hover:bg-green-700' : 'bg-gray-600 hover:bg-gray-700'
-      }`;
-      const startBtn = qs('#startGame');
-      if (startBtn) {
-        if (ready) {
-          startBtn.classList.remove('opacity-50', 'cursor-not-allowed');
-          startBtn.dataset.enabled = '1';
-        } else {
-          startBtn.classList.add('opacity-50', 'cursor-not-allowed');
-          startBtn.dataset.enabled = '';
-        }
-      }
-    });
-  }
-  on('leave', 'click', () => go('landing'));
-  const startBtn = qs('#startGame');
-  if (startBtn) {
-    startBtn.addEventListener('click', () => {
-      if (startBtn.dataset.enabled === '1') go('game');
-    });
-  }
-  on('lobbySend', 'click', () => {
-    const inp = qs('#lobbyMsg');
-    if (inp && inp.value.trim()) {
-      sendChatMessage(inp.value, render);
-      inp.value = '';
+  // Лобби (точечные обновления без перерисовки страницы)
+  on('copyRoomCodeBtn', 'click', async () => {
+    const code = state.currentRoom?.room_code;
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      sound.playClick();
+      showToast(`Код комнаты ${code} скопирован.`, 'success');
+    } catch {
+      showToast(`Код комнаты: ${code}`, 'info');
     }
   });
 
-  // Игровой экран
+  on('toggleReady', 'click', () => {
+    state.isLobbyReady = !state.isLobbyReady;
+    sound.playClick();
+
+    const btn = qs('#toggleReady');
+    if (btn) {
+      btn.textContent = state.isLobbyReady ? `${t('ready')} ✓` : t('notReady');
+      btn.className = `${state.isLobbyReady ? 'btn-ember' : 'btn-iron'} w-full`;
+    }
+
+    const startBtn = qs('#startGame');
+    if (startBtn) {
+      startBtn.disabled = !state.isLobbyReady;
+      startBtn.classList.toggle('opacity-45', !state.isLobbyReady);
+      startBtn.classList.toggle('cursor-not-allowed', !state.isLobbyReady);
+    }
+  });
+
+  on('leave', 'click', () => {
+    state.isLobbyReady = false;
+    state.lobbyMessages = [];
+    go('landing');
+  });
+
+  on('startGame', 'click', () => {
+    if (!state.isLobbyReady) return;
+    const activeHero = (state.characters || []).find((c) => c.id === state.selectedCharacterId);
+    state.heroCurrentHp = activeHero ? computeMaxHp(activeHero.classId, activeHero.stats?.constitution) : 20;
+    state.journalEntries = [
+      {
+        title: `${t('campaignStart')}: ${state.currentRoom?.name || state.currentCampaign?.name || 'Поход'}`,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      },
+    ];
+    sound.playChime();
+    go('game');
+  });
+
+  const lobbyChatBox = qs('#lobbyChatBox');
+  if (lobbyChatBox) lobbyChatBox.scrollTop = lobbyChatBox.scrollHeight;
+
+  const lobbyChatForm = qs('#lobbyChatForm');
+  if (lobbyChatForm) {
+    lobbyChatForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const inp = qs('#lobbyMsg');
+      const text = inp ? inp.value.trim() : '';
+      if (!text) return;
+
+      const activeHero = (state.characters || []).find((c) => c.id === state.selectedCharacterId);
+      const msg = {
+        sender: activeHero?.name || state.user?.username || t('you'),
+        text,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+      state.lobbyMessages.push(msg);
+      sound.playClick();
+
+      if (lobbyChatBox) {
+        const row = document.createElement('div');
+        row.innerHTML = `<span class="font-display text-xs text-[#9cb3a6]"></span><span class="text-[#e2d9c8] ml-1"></span><span class="text-[10px] text-[#6d675e] ml-1.5"></span>`;
+        row.children[0].textContent = `${msg.sender}:`;
+        row.children[1].textContent = msg.text;
+        row.children[2].textContent = msg.timestamp;
+        lobbyChatBox.appendChild(row);
+        lobbyChatBox.scrollTop = lobbyChatBox.scrollHeight;
+      }
+      inp.value = '';
+      inp.focus();
+    });
+  }
+
+  // Игровой экран (точечные обновления без перерисовки всей страницы)
+  const updateGamePanels = () => {
+    const sb = qs('#sceneBox');
+    if (sb) {
+      sb.innerHTML = renderSceneHistoryMarkup();
+      sb.scrollTop = sb.scrollHeight;
+    }
+    const cb = qs('#chatBox');
+    if (cb) {
+      cb.innerHTML = renderChatMessagesMarkup();
+      cb.scrollTop = cb.scrollHeight;
+    }
+    const dh = qs('#diceResultHost');
+    if (dh) {
+      dh.innerHTML = renderDiceResultMarkup();
+      bindPendingRollBtn();
+    }
+    const jb = qs('#journalBox');
+    if (jb) jb.innerHTML = renderJournalMarkup();
+    const imgEl = qs('#sceneImgEl');
+    if (imgEl) {
+      const nextSrc = getCurrentSceneImage();
+      if (imgEl.getAttribute('src') !== nextSrc) imgEl.setAttribute('src', nextSrc);
+    }
+    // Синхронизация HP от ответов Мастера
+    const activeHero = (state.characters || []).find((c) => c.id === state.selectedCharacterId);
+    if (activeHero && state.heroCurrentHp !== null) {
+      const maxHp = computeMaxHp(activeHero.classId, activeHero.stats?.constitution);
+      const clamped = Math.max(0, Math.min(maxHp, state.heroCurrentHp));
+      const txt = qs('#heroHpText');
+      const bar = qs('#heroHpBar');
+      if (txt) txt.textContent = `${clamped} / ${maxHp} HP`;
+      if (bar) bar.style.width = `${Math.round((clamped / maxHp) * 100)}%`;
+    }
+  };
+
+  const bindPendingRollBtn = () => {
+    const btn = qs('#rollPendingCheckBtn');
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      const sides = Number(btn.dataset.pendingSides) || 20;
+      state.pendingCheck = null;
+      sound.playClick();
+      rollDice(sides, updateGamePanels);
+    });
+  };
+  bindPendingRollBtn();
+
   const sceneBox = qs('#sceneBox');
   if (sceneBox) sceneBox.scrollTop = sceneBox.scrollHeight;
   const chatBox = qs('#chatBox');
   if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;
 
   on('backToLobby', 'click', () => go('lobby'));
-  on('toggleMute', 'click', () => { state.isMuted = !state.isMuted; render(); });
-  on('toggleMic', 'click', () => { state.isMicrophoneActive = !state.isMicrophoneActive; render(); });
   on('openSettings', 'click', () => openSettingsModal(render));
+  on('openSceneLightbox', 'click', () => {
+    openImageLightbox(getCurrentSceneImage(), state.currentSceneCaption || 'Иллюстрация сцены');
+  });
+
+  on('gameBonfireSound', 'click', () => {
+    sound.setVolumes(state.ambienceVolume, state.sfxVolume);
+    state.ambienceEnabled = sound.toggleBonfire();
+    sound.playClick();
+    const btn = qs('#gameBonfireSound');
+    if (btn) {
+      btn.innerHTML = state.ambienceEnabled
+        ? '<svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>'
+        : '<svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
+    }
+  });
+
+  on('saveCheckpointBtn', 'click', () => {
+    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    state.journalEntries.unshift({ title: 'Чекпоинт у костра сохранён', time });
+    sound.playChime();
+    showToast('Чекпоинт сохранён в журнале.', 'success');
+    updateGamePanels();
+  });
 
   const gi = qs('#gameInput');
   on('gameSend', 'click', () => {
     if (gi && gi.value.trim()) {
       const value = gi.value;
       gi.value = '';
-      sendAction(value, render);
+      sound.playClick();
+      sendAction(value, updateGamePanels);
     }
   });
   if (gi) {
@@ -274,7 +783,8 @@ function bindEvents() {
     if (ci && ci.value.trim()) {
       const value = ci.value;
       ci.value = '';
-      sendChatMessage(value, render);
+      sound.playClick();
+      sendChatMessage(value, updateGamePanels);
     }
   });
   if (ci) {
@@ -290,10 +800,6 @@ function bindEvents() {
     b.addEventListener('click', () => {
       const label = b.getAttribute('data-quick');
       const input = qs('#gameInput');
-      if (label === t('rollCube')) {
-        openDiceModal((sides) => rollDice(sides, render));
-        return;
-      }
       if (input) {
         input.value = `${label}: `;
         input.focus();
@@ -301,73 +807,505 @@ function bindEvents() {
     });
   });
 
-  // Настройки
-  themePresets().forEach((p, i) => {
-    document.querySelectorAll(`[data-preset="${i}"]`).forEach((el) => {
-      el.addEventListener('click', () => {
-        state.theme = 'custom';
-        state.customTheme = { primary: p.primary, secondary: p.secondary, background: p.background };
-        saveThemePreferences();
-        render();
+  // Настройки (фон костра, язык, звук Web Audio)
+  on('navBonfireSound', 'click', () => {
+    sound.setVolumes(state.ambienceVolume, state.sfxVolume);
+    state.ambienceEnabled = sound.toggleBonfire();
+    sound.playClick();
+    const btn = qs('#navBonfireSound');
+    if (btn) {
+      btn.textContent = state.ambienceEnabled ? '🔊' : '🔇';
+      btn.title = state.ambienceEnabled ? t('bonfireOn') : t('bonfireOff');
+    }
+  });
+
+  document.querySelectorAll('[data-hero-scene]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.heroScene = btn.dataset.heroScene;
+      saveScenePreference();
+      sound.playClick();
+
+      // Точечное обновление активной карточки и фона настроек без перерисовки страницы
+      const sceneObj = HERO_SCENES.find((s) => s.id === state.heroScene) || HERO_SCENES[0];
+      const bgImg = qs('#settingsBgImg');
+      if (bgImg) bgImg.setAttribute('src', sceneObj.img);
+
+      document.querySelectorAll('[data-hero-scene]').forEach((card) => {
+        const isSel = card.dataset.heroScene === state.heroScene;
+        card.classList.toggle('hero-roster-card--active', isSel);
+        const existingBadge = card.querySelector('.scene-active-badge, span.absolute');
+        if (isSel && !existingBadge) {
+          const badge = document.createElement('span');
+          badge.className = 'scene-active-badge absolute top-3 right-3 px-2.5 py-1 text-[10px] font-display uppercase tracking-[0.16em] bg-[#0b0d10]/90 border border-[#c88b3a] text-[#ffcf7a]';
+          badge.textContent = t('activeScene');
+          card.querySelector('.relative')?.appendChild(badge);
+        } else if (!isSel && existingBadge) {
+          existingBadge.remove();
+        }
       });
     });
   });
-  on('cPrimary', 'input', (e) => {
-    state.customTheme.primary = e.target.value;
-    applyTheme();
-    saveThemePreferences();
-  });
-  on('cSecondary', 'input', (e) => {
-    state.customTheme.secondary = e.target.value;
-    applyTheme();
-    saveThemePreferences();
-  });
-  on('cBackground', 'input', (e) => {
-    state.customTheme.background = e.target.value;
-    applyTheme();
-    saveThemePreferences();
-  });
+
   document.querySelectorAll('input[name="language"]').forEach((r) => {
     r.addEventListener('change', (e) => {
       state.language = e.target.value;
       saveLanguagePreference();
+      sound.playClick();
       render();
     });
   });
 
-  // Туториал и профиль
-  on('tutorialStart', 'click', () => go('landing'));
+  on('ambVolSlider', 'input', (e) => {
+    state.ambienceVolume = Number(e.target.value);
+    saveAudioPreferences();
+    sound.setVolumes(state.ambienceVolume, state.sfxVolume);
+    const lbl = qs('#ambVolLabel');
+    if (lbl) lbl.textContent = `${state.ambienceVolume}%`;
+  });
+
+  on('sfxVolSlider', 'input', (e) => {
+    state.sfxVolume = Number(e.target.value);
+    saveAudioPreferences();
+    sound.setVolumes(state.ambienceVolume, state.sfxVolume);
+    const lbl = qs('#sfxVolLabel');
+    if (lbl) lbl.textContent = `${state.sfxVolume}%`;
+  });
+
+  on('toggleBonfireAudio', 'click', () => {
+    sound.setVolumes(state.ambienceVolume, state.sfxVolume);
+    state.ambienceEnabled = sound.toggleBonfire();
+    sound.playClick();
+    const btn = qs('#toggleBonfireAudio');
+    if (btn) btn.textContent = state.ambienceEnabled ? t('bonfireOn') : t('bonfireOff');
+  });
+
+  on('testSfxBtn', 'click', () => {
+    sound.setVolumes(state.ambienceVolume, state.sfxVolume);
+    sound.playChime();
+  });
+
+  // Туториал (записки Dark Souls — точечное обновление без перерисовки всей страницы)
+  on('tutorialStart', 'click', () => (state.user ? go('new-game') : go('login')));
+
+  const updateTutorialNotesOnly = () => {
+    const host = qs('#tutorialNotesHost');
+    if (!host) return;
+    host.innerHTML = renderTutorialNotesMarkup();
+
+    const toggleBtn = qs('#toggleAllNotes');
+    if (toggleBtn) {
+      toggleBtn.textContent = state.tutorialShowAll ? t('showOneNote') : t('showAllNotes');
+    }
+
+    document.querySelectorAll('[data-rune-select]').forEach((btn) => {
+      const idx = Number(btn.dataset.runeSelect);
+      btn.classList.toggle('soapstone-card--active', !state.tutorialShowAll && idx === state.tutorialActiveIdx);
+    });
+
+    bindTutorialNoteActions();
+  };
+
+  const bindTutorialNoteActions = () => {
+    const host = qs('#tutorialNotesHost');
+    if (!host) return;
+
+    host.querySelectorAll('[data-note-next]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.noteNext);
+        state.tutorialActiveIdx = (idx + 1) % TUTORIAL_NOTES.length;
+        state.tutorialShowAll = false;
+        updateTutorialNotesOnly();
+      });
+    });
+
+    host.querySelectorAll('[data-note-vote]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.noteIdx);
+        const dir = btn.dataset.noteVote;
+        const prev = state.tutorialVoted[idx];
+        if (prev === dir) return;
+
+        if (prev === 'up') state.tutorialRatings[idx] -= 1;
+        if (prev === 'down') state.tutorialRatings[idx] += 1;
+
+        state.tutorialVoted[idx] = dir;
+        state.tutorialRatings[idx] += dir === 'up' ? 1 : -1;
+        showToast(dir === 'up' ? 'Записка оценена: Хорошо.' : 'Записка оценена: Плохо.', 'info', 2000);
+        updateTutorialNotesOnly();
+      });
+    });
+  };
+
+  on('toggleAllNotes', 'click', () => {
+    state.tutorialShowAll = !state.tutorialShowAll;
+    updateTutorialNotesOnly();
+  });
+
+  document.querySelectorAll('[data-rune-select]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.tutorialActiveIdx = Number(btn.dataset.runeSelect);
+      state.tutorialShowAll = false;
+      updateTutorialNotesOnly();
+    });
+  });
+
+  bindTutorialNoteActions();
+
   on('changeUsernameBtn', 'click', handleChangeUsername);
   on('changeAvatarBtn', 'click', handleChangeAvatar);
+  on('openCreateCharacter', 'click', () => openCharacterCreator());
+  on('createFirstCharacter', 'click', () => openCharacterCreator());
+
+  // Профиль: точечное переключение героя и живой инвентарь без перерисовки всей страницы
+  const bindProfileSheetEvents = () => {
+    const host = qs('#profileSheetHost');
+    if (!host) return;
+    const activeChar = state.characters.find((c) => c.id === state.selectedCharacterId) || state.characters[0];
+    if (!activeChar) return;
+
+    host.querySelectorAll('[data-char-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => openCharacterCreator(btn.dataset.charEdit, 'profile'));
+    });
+
+    host.querySelectorAll('[data-char-delete]').forEach((btn) => {
+      btn.addEventListener('click', () => handleDeleteCharacter(btn.dataset.charDelete));
+    });
+
+    host.querySelectorAll('[data-inv-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.invToggle);
+        if (activeChar.inventory && activeChar.inventory[idx]) {
+          activeChar.inventory[idx].equipped = !activeChar.inventory[idx].equipped;
+          persistCharacters();
+          sound.playClick();
+          updateProfileSheetOnly();
+        }
+      });
+    });
+
+    host.querySelectorAll('[data-inv-remove]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.invRemove);
+        if (activeChar.inventory) {
+          activeChar.inventory.splice(idx, 1);
+          persistCharacters();
+          sound.playClick();
+          updateProfileSheetOnly();
+        }
+      });
+    });
+
+    const quickInvForm = host.querySelector('#quickInvForm');
+    if (quickInvForm) {
+      quickInvForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const input = host.querySelector('#quickInvInput');
+        const itemName = input ? input.value.trim() : '';
+        if (!itemName) return;
+        if (!activeChar.inventory) activeChar.inventory = [];
+        activeChar.inventory.push({ name: itemName, equipped: false });
+        persistCharacters();
+        sound.playClick();
+        updateProfileSheetOnly();
+        host.querySelector('#quickInvInput')?.focus();
+      });
+    }
+  };
+
+  const updateProfileSheetOnly = () => {
+    const host = qs('#profileSheetHost');
+    if (!host) return;
+    const activeChar = state.characters.find((c) => c.id === state.selectedCharacterId) || state.characters[0] || null;
+    host.innerHTML = activeChar ? renderProfileSheetMarkup(activeChar) : '';
+    bindProfileSheetEvents();
+  };
+
+  document.querySelectorAll('[data-char-select]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.selectedCharacterId = btn.dataset.charSelect;
+      saveActiveSession();
+      sound.playClick();
+      document.querySelectorAll('[data-char-select]').forEach((card) => {
+        card.classList.toggle('hero-roster-card--active', card.dataset.charSelect === state.selectedCharacterId);
+      });
+      updateProfileSheetOnly();
+    });
+  });
+
+  if (state.currentPage === 'profile') {
+    bindProfileSheetEvents();
+  }
+
+  // Экран создания / редактирования персонажа (точечные обновления без мигания страницы)
+  if (state.currentPage === 'create-character' && state.characterDraft) {
+    const draft = state.characterDraft;
+
+    const refreshDraftAvatar = () => {
+      const host = qs('#draftAvatarHost');
+      if (host) host.innerHTML = renderDraftAvatarMarkup(draft);
+      saveActiveSession();
+    };
+
+    const refreshDraftTags = () => {
+      const host = qs('#draftTagsHost');
+      if (host) host.innerHTML = renderDraftTagsMarkup(draft);
+      saveActiveSession();
+    };
+
+    const bindDraftStats = () => {
+      const host = qs('#draftStatsHost');
+      if (!host) return;
+
+      host.querySelectorAll('[data-stat-inc]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const key = btn.dataset.statInc;
+          const used = STAT_META.reduce((sum, s) => sum + Number(draft.stats[s.key] ?? 10), 0);
+          if (used >= TOTAL_STAT_POINTS || draft.stats[key] >= 20) return;
+          draft.stats[key] += 1;
+          sound.playClick();
+          refreshDraftStats();
+          refreshDraftTags();
+        });
+      });
+
+      host.querySelectorAll('[data-stat-dec]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const key = btn.dataset.statDec;
+          if (draft.stats[key] <= 6) return;
+          draft.stats[key] -= 1;
+          sound.playClick();
+          refreshDraftStats();
+          refreshDraftTags();
+        });
+      });
+    };
+
+    const refreshDraftStats = () => {
+      const host = qs('#draftStatsHost');
+      if (!host) return;
+      host.innerHTML = renderDraftStatsMarkup(draft);
+      bindDraftStats();
+      saveActiveSession();
+    };
+
+    const bindDraftLists = () => {
+      const host = qs('#draftListsHost');
+      if (!host) return;
+
+      const addToDraftList = (inputId, listKey, isInv = false) => {
+        const inp = host.querySelector(`#${inputId}`);
+        const val = inp ? inp.value.trim() : '';
+        if (!val) return;
+        if (!draft[listKey]) draft[listKey] = [];
+        draft[listKey].push(isInv ? { name: val, equipped: false } : val);
+        sound.playClick();
+        refreshDraftLists();
+        refreshDraftTags();
+        host.querySelector(`#${inputId}`)?.focus();
+      };
+
+      host.querySelector('#draftInvAdd')?.addEventListener('click', () => addToDraftList('draftInvInput', 'inventory', true));
+      host.querySelector('#draftTraitAdd')?.addEventListener('click', () => addToDraftList('draftTraitInput', 'traits', false));
+      host.querySelector('#draftAbilityAdd')?.addEventListener('click', () => addToDraftList('draftAbilityInput', 'abilities', false));
+
+      ['draftInvInput', 'draftTraitInput', 'draftAbilityInput'].forEach((id) => {
+        const el = host.querySelector(`#${id}`);
+        if (!el) return;
+        el.addEventListener('keydown', (e) => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          if (id === 'draftInvInput') addToDraftList('draftInvInput', 'inventory', true);
+          if (id === 'draftTraitInput') addToDraftList('draftTraitInput', 'traits', false);
+          if (id === 'draftAbilityInput') addToDraftList('draftAbilityInput', 'abilities', false);
+        });
+      });
+
+      host.querySelectorAll('[data-draft-remove-inv]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          draft.inventory.splice(Number(btn.dataset.draftRemoveInv), 1);
+          sound.playClick();
+          refreshDraftLists();
+          refreshDraftTags();
+        });
+      });
+
+      host.querySelectorAll('[data-draft-remove-trait]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          draft.traits.splice(Number(btn.dataset.draftRemoveTrait), 1);
+          sound.playClick();
+          refreshDraftLists();
+          refreshDraftTags();
+        });
+      });
+
+      host.querySelectorAll('[data-draft-remove-ability]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          draft.abilities.splice(Number(btn.dataset.draftRemoveAbility), 1);
+          sound.playClick();
+          refreshDraftLists();
+          refreshDraftTags();
+        });
+      });
+    };
+
+    const refreshDraftLists = () => {
+      const host = qs('#draftListsHost');
+      if (!host) return;
+      host.innerHTML = renderDraftListsMarkup(draft);
+      bindDraftLists();
+      saveActiveSession();
+    };
+
+    on('cancelCharacter', 'click', () => {
+      const backTo = state.characterReturnPage || 'profile';
+      state.characterReturnPage = 'profile';
+      state.characterDraft = null;
+      go(backTo);
+    });
+    on('cancelCharacterBottom', 'click', () => {
+      const backTo = state.characterReturnPage || 'profile';
+      state.characterReturnPage = 'profile';
+      state.characterDraft = null;
+      go(backTo);
+    });
+    on('saveCharacterBtn', 'click', handleSaveCharacter);
+
+    on('charName', 'input', (e) => {
+      draft.name = e.target.value;
+      if (!draft.avatarUrl) refreshDraftAvatar();
+      saveActiveSession();
+    });
+    on('charDescription', 'input', (e) => {
+      draft.description = e.target.value;
+      saveActiveSession();
+    });
+    on('charAvatarUrl', 'change', (e) => {
+      draft.avatarUrl = e.target.value.trim();
+      refreshDraftAvatar();
+    });
+
+    const fileInput = qs('#charAvatarFile');
+    if (fileInput) {
+      fileInput.addEventListener('change', (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          draft.avatarUrl = reader.result;
+          refreshDraftAvatar();
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    on('stubGenerateAvatar', 'click', () => {
+      const raceLabel = getRaceName(draft.race);
+      const classLabel = getClassName(draft.classId);
+      const heroName = draft.name ? `«${draft.name}»` : 'героя';
+      sound.playClick();
+      showToast(
+        `Генерация портрета ${heroName} (${raceLabel}, ${classLabel}) — заглушка, скоро подключится к сервису изображений.`,
+        'info',
+        4500
+      );
+    });
+
+    on('charRace', 'change', (e) => {
+      draft.race = e.target.value;
+      sound.playClick();
+      refreshDraftTags();
+    });
+
+    on('charClass', 'change', (e) => {
+      draft.classId = e.target.value;
+      sound.playClick();
+      refreshDraftTags();
+    });
+
+    on('applyClassPreset', 'click', () => {
+      const cls = CLASSES.find((c) => c.id === draft.classId) || CLASSES[0];
+      draft.stats = { ...cls.stats };
+      draft.inventory = cls.inventory.map((i) => ({ ...i }));
+      draft.traits = [...cls.traits];
+      draft.abilities = [...cls.abilities];
+      sound.playClick();
+      showToast(`Подставлен стартовый набор класса «${cls.name}».`, 'success');
+      refreshDraftStats();
+      refreshDraftLists();
+      refreshDraftTags();
+    });
+
+    bindDraftStats();
+    bindDraftLists();
+  }
 }
 
-export function render() {
+function initScrollReveal() {
+  const nodes = document.querySelectorAll('.reveal');
+  if (!nodes.length) return;
+
+  if (!('IntersectionObserver' in window)) {
+    nodes.forEach((n) => n.classList.add('is-visible'));
+    return;
+  }
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('is-visible');
+          observer.unobserve(entry.target);
+        }
+      });
+    },
+    { threshold: 0.14 }
+  );
+
+  nodes.forEach((n) => observer.observe(n));
+}
+
+export function render(animate = false) {
+  const prevScrollY = window.scrollY;
   applyTheme();
+  saveActiveSession();
   const root = document.getElementById('app');
   if (!root) return;
   root.innerHTML = (pages[state.currentPage] || pages.landing)();
+  if (!animate) {
+    root.querySelectorAll('.page-enter').forEach((el) => el.classList.remove('page-enter'));
+    window.scrollTo(0, prevScrollY);
+  }
   bindEvents();
+  initScrollReveal();
 }
 
 async function init() {
   loadSavedPreferences();
+  loadActiveSession();
+  sound.setVolumes(state.ambienceVolume, state.sfxVolume);
 
   const userCode = storage.getUserCode();
   if (userCode) {
     try {
       state.user = await api.getMe();
       state.campaigns = await api.getCampaigns();
-      state.currentPage = 'landing';
+      syncUserCharacters();
     } catch {
       storage.removeUserCode();
       state.user = null;
-      state.currentPage = 'landing';
     }
-  } else {
-    state.currentPage = 'landing';
   }
 
-  render();
+  state.currentPage = getPageFromHash() || 'landing';
+
+  window.addEventListener('hashchange', () => {
+    const next = getPageFromHash();
+    if (next && next !== state.currentPage) {
+      go(next, false);
+    }
+  });
+
+  render(true);
 }
 
 init();

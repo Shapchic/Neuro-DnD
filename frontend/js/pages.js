@@ -1,38 +1,572 @@
 import { state } from './state.js';
-import { t, themePresets } from './i18n.js';
-import { renderPlayers, renderInitiative } from './game.js';
+import { t, HERO_SCENES } from './i18n.js';
+import {
+  renderPlayers,
+  renderInitiative,
+  renderSceneHistoryMarkup,
+  renderChatMessagesMarkup,
+  renderDiceResultMarkup,
+  renderJournalMarkup,
+} from './game.js';
+import { renderSceneImageCard } from './image_display.js';
+import {
+  RACES,
+  CLASSES,
+  STAT_META,
+  TOTAL_STAT_POINTS,
+  computeMaxHp,
+  buildCharacterTags,
+  getRaceName,
+  getClassName,
+} from './characters.js';
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function soapstoneSvg(variant = 0) {
+  const paths = [
+    [
+      'M6 6 L10 3 L12 8 M16 3 L16 9 M16 5 L21 4 M26 8 L29 3 L32 8 M37 3 L37 9 L42 6 M47 4 L52 8 M52 4 L47 8 M57 3 L61 6 L57 9 M66 8 L69 3 L72 7',
+      'M4 6 L8 3 L11 8 M15 4 L20 4 L17 9 M25 3 L25 9 M25 6 L30 3 M35 8 L38 3 L42 8 M47 3 L51 6 L47 9 M56 4 L60 9 M64 3 L64 9 L69 5 M74 4 L78 8',
+      'M8 3 L12 8 L16 3 M21 8 L24 3 L27 8 M32 4 L37 4 L34 9 M42 3 L42 9 M47 4 L52 7 L47 9 M57 8 L61 3',
+    ],
+    [
+      'M7 8 L10 3 L13 8 M18 3 L22 6 L18 9 M27 3 L27 9 M27 5 L32 8 M37 4 L42 4 L39 9 M47 8 L51 3 L54 8 M59 3 L59 9 L64 6 M69 4 L73 8',
+      'M5 4 L9 8 M9 4 L5 8 M14 3 L18 6 L14 9 M23 8 L26 3 L29 8 M34 3 L34 9 M34 6 L39 4 M44 8 L48 3 L52 8 M57 4 L62 4 L59 9 M67 3 L71 8 L75 4',
+      'M9 4 L14 8 M18 3 L18 9 L23 5 M28 8 L31 3 L35 8 M40 3 L44 6 L40 9 M49 4 L54 8 M58 3 L62 8',
+    ],
+  ];
+  const set = paths[variant % paths.length];
+  return `
+    <div class="soapstone-strips" aria-hidden="true">
+      ${set
+        .map(
+          (d) => `
+        <span class="soapstone-strip">
+          <svg viewBox="0 0 84 12" class="w-[82px] h-[11px]" fill="none" stroke="rgba(16,8,3,0.92)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="${d}" />
+          </svg>
+        </span>`
+        )
+        .join('')}
+    </div>`;
+}
+
+function tornEdge(fillColor, idSuffix, flip = false) {
+  const transform = flip ? 'transform: scaleY(-1);' : '';
+  return `
+    <svg class="torn-edge-svg" style="${transform}" viewBox="0 0 1440 44" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <filter id="tear-${idSuffix}" x="-5%" y="-40%" width="110%" height="180%">
+          <feTurbulence type="fractalNoise" baseFrequency="0.025 0.14" numOctaves="5" seed="${idSuffix === 'top' ? 11 : 27}" result="noise" />
+          <feDisplacementMap in="SourceGraphic" in2="noise" scale="13" xChannelSelector="R" yChannelSelector="G" />
+        </filter>
+      </defs>
+      <rect x="-20" y="16" width="1480" height="40" fill="rgba(0,0,0,0.55)" filter="url(#tear-${idSuffix})" />
+      <rect x="-20" y="20" width="1480" height="40" fill="${fillColor}" filter="url(#tear-${idSuffix})" />
+    </svg>`;
+}
+
+function bonfireEffects(mode = 'hero') {
+  if (mode === 'hero') {
+    const scene = HERO_SCENES.find((s) => s.id === state.heroScene) || HERO_SCENES[0];
+    const baseLeft = parseFloat(scene.fireX);
+    const baseY = parseFloat(scene.fireY);
+    const embers = [
+      { dx: -2.5, dy: 0, size: 3, dur: 4.1, delay: 0.1, sway: 22, drift: 34, alt: false, soft: false },
+      { dx: -1.2, dy: 2, size: 5, dur: 5.4, delay: 1.2, sway: 28, drift: -20, alt: true, soft: true },
+      { dx: -0.5, dy: 1, size: 3, dur: 3.6, delay: 0.5, sway: 18, drift: 26, alt: false, soft: false },
+      { dx: 0.0, dy: 3, size: 4, dur: 4.8, delay: 2.1, sway: 32, drift: -28, alt: true, soft: false },
+      { dx: 0.4, dy: 1, size: 6, dur: 6.2, delay: 3.0, sway: 36, drift: 42, alt: false, soft: true },
+      { dx: 1.0, dy: 2, size: 3, dur: 3.8, delay: 1.7, sway: 20, drift: 18, alt: true, soft: false },
+      { dx: 1.6, dy: 0, size: 4, dur: 4.5, delay: 0.9, sway: 26, drift: 38, alt: false, soft: false },
+      { dx: 2.4, dy: 1, size: 5, dur: 5.7, delay: 2.6, sway: 30, drift: -16, alt: true, soft: true },
+      { dx: -0.8, dy: 4, size: 3, dur: 3.4, delay: 2.3, sway: 16, drift: 22, alt: false, soft: false },
+      { dx: 0.8, dy: 4, size: 3, dur: 3.9, delay: 3.5, sway: 24, drift: -24, alt: true, soft: false },
+      { dx: -1.8, dy: 3, size: 4, dur: 5.0, delay: 1.5, sway: 28, drift: 30, alt: false, soft: false },
+      { dx: 1.9, dy: 2, size: 3, dur: 4.3, delay: 0.3, sway: 22, drift: 46, alt: true, soft: false },
+      { dx: -0.2, dy: 1, size: 5, dur: 5.9, delay: 3.8, sway: 34, drift: 52, alt: false, soft: true },
+      { dx: 0.5, dy: 2, size: 2.5, dur: 3.2, delay: 1.9, sway: 14, drift: 16, alt: true, soft: false },
+      { dx: 3.0, dy: 0, size: 3, dur: 4.7, delay: 2.9, sway: 26, drift: 40, alt: false, soft: false },
+      { dx: -3.0, dy: 1, size: 3, dur: 5.1, delay: 0.8, sway: 20, drift: -18, alt: true, soft: false },
+    ];
+
+    return `
+      <div class="bonfire-glow" style="--fire-x:${scene.fireX};--fire-y:${scene.fireY};" aria-hidden="true"></div>
+      ${scene.lightning ? '<div class="lightning-sky-glint" aria-hidden="true"></div><div class="lightning-flash" aria-hidden="true"></div>' : ''}
+      <div class="ember-field" aria-hidden="true">
+        ${embers
+          .map(
+            (e) =>
+              `<span class="ember ${e.alt ? 'ember--alt' : ''} ${e.soft ? 'ember--soft' : ''}" style="left:${baseLeft + e.dx}%;--start-y:${baseY + e.dy}%;width:${e.size}px;height:${e.size}px;--dur:${e.dur}s;--delay:${e.delay}s;--sway:${e.sway}px;--drift:${e.drift}px;"></span>`
+          )
+          .join('')}
+      </div>`;
+  }
+
+  if (mode === 'login') {
+    // Костёр на menu_campfire.jpg: x ~ 34.5%, y ~ 20% снизу
+    const embers = [
+      { left: 32.5, startY: 21, size: 3, dur: 4.2, delay: 0.2, sway: 20, drift: 26, alt: false, soft: false },
+      { left: 33.4, startY: 22, size: 5, dur: 5.5, delay: 1.4, sway: 26, drift: -22, alt: true, soft: true },
+      { left: 34.2, startY: 23, size: 3, dur: 3.7, delay: 0.7, sway: 18, drift: 20, alt: false, soft: false },
+      { left: 34.8, startY: 22, size: 4, dur: 4.9, delay: 2.1, sway: 28, drift: -18, alt: true, soft: false },
+      { left: 35.5, startY: 21, size: 5, dur: 5.8, delay: 2.9, sway: 30, drift: 30, alt: false, soft: true },
+      { left: 36.2, startY: 22, size: 3, dur: 4.0, delay: 1.1, sway: 22, drift: 24, alt: true, soft: false },
+      { left: 33.8, startY: 24, size: 3, dur: 3.5, delay: 2.5, sway: 16, drift: -16, alt: false, soft: false },
+      { left: 35.0, startY: 23, size: 4, dur: 4.6, delay: 3.3, sway: 24, drift: 28, alt: true, soft: false },
+      { left: 34.5, startY: 22, size: 3, dur: 3.3, delay: 1.8, sway: 14, drift: 14, alt: false, soft: false },
+    ];
+
+    return `
+      <div class="bonfire-glow" style="--fire-x:34.5%;--fire-y:20%;" aria-hidden="true"></div>
+      <div class="ember-field" aria-hidden="true">
+        ${embers
+          .map(
+            (e) =>
+              `<span class="ember ${e.alt ? 'ember--alt' : ''} ${e.soft ? 'ember--soft' : ''}" style="left:${e.left}%;--start-y:${e.startY}%;width:${e.size}px;height:${e.size}px;--dur:${e.dur}s;--delay:${e.delay}s;--sway:${e.sway}px;--drift:${e.drift}px;"></span>`
+          )
+          .join('')}
+      </div>`;
+  }
+
+  // Лёгкие атмосферные искры для регистрации
+  const softEmbers = [
+    { left: 18, startY: 12, size: 3, dur: 5.8, delay: 0.4, sway: 24, drift: 22, alt: false, soft: true },
+    { left: 48, startY: 10, size: 4, dur: 6.4, delay: 1.7, sway: 28, drift: -20, alt: true, soft: true },
+    { left: 76, startY: 14, size: 3, dur: 5.5, delay: 2.8, sway: 22, drift: 18, alt: false, soft: false },
+  ];
+  return `
+    <div class="ember-field" aria-hidden="true">
+      ${softEmbers
+        .map(
+          (e) =>
+            `<span class="ember ${e.alt ? 'ember--alt' : ''} ${e.soft ? 'ember--soft' : ''}" style="left:${e.left}%;--start-y:${e.startY}%;width:${e.size}px;height:${e.size}px;--dur:${e.dur}s;--delay:${e.delay}s;--sway:${e.sway}px;--drift:${e.drift}px;"></span>`
+        )
+        .join('')}
+    </div>`;
+}
+
+function crestIcon(sizeClass = 'w-6 h-6') {
+  return `
+    <svg class="${sizeClass}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 2L14.5 9.5L12 12L9.5 9.5L12 2Z" />
+      <path d="M12 12V22" />
+      <path d="M7 15H17" />
+      <path d="M9 19L12 22L15 19" />
+    </svg>`;
+}
+
+export const TUTORIAL_NOTES = [
+  { num: 'I', shortKey: 'note1Short', icon: '⚔', l1Key: 'note1L1', l2Key: 'note1L2', hintKey: 'note1Hint' },
+  { num: 'II', shortKey: 'note2Short', icon: '🔥', l1Key: 'note2L1', l2Key: 'note2L2', hintKey: 'note2Hint' },
+  { num: 'III', shortKey: 'note3Short', icon: '🛡', l1Key: 'note3L1', l2Key: 'note3L2', hintKey: 'note3Hint' },
+  { num: 'IV', shortKey: 'note4Short', icon: '📜', l1Key: 'note4L1', l2Key: 'note4L2', hintKey: 'note4Hint' },
+  { num: 'V', shortKey: 'note5Short', icon: '⬡', l1Key: 'note5L1', l2Key: 'note5L2', hintKey: 'note5Hint' },
+];
+
+export function renderTutorialNotesMarkup() {
+  const renderNoteBox = (note, idx) => {
+    const rating = state.tutorialRatings[idx] ?? 100;
+    const voted = state.tutorialVoted[idx];
+    return `
+      <div class="ds-msg-box py-1">
+        <div class="ds-msg-rule"></div>
+        <div class="px-6 sm:px-10 py-6 flex flex-col sm:flex-row items-start sm:items-center gap-6">
+          <div class="ds-msg-medallion font-display text-2xl">${note.icon}</div>
+
+          <div class="flex-1 min-w-0">
+            <div class="font-display text-[11px] uppercase tracking-[0.22em] text-[#c88b3a] mb-1.5">
+              ${t('noteWord')} ${note.num} &bull; ${t(note.shortKey)}
+            </div>
+            <p class="font-lore text-xl sm:text-2xl text-[#ece5d7] leading-snug">
+              ${t(note.l1Key)}
+            </p>
+            <p class="font-lore text-lg sm:text-xl text-[#cfc6b6] leading-snug mt-1">
+              ${t(note.l2Key)}
+            </p>
+            <p class="text-xs text-[#8f887b] mt-3">${t(note.hintKey)}</p>
+          </div>
+
+          <div class="sm:self-end text-right shrink-0">
+            <span class="font-lore text-base text-[#b8b0a0]">${t('ratingsWord')}</span>
+            <span class="font-lore text-xl text-[#efe7d6] ml-3">${rating}</span>
+          </div>
+        </div>
+
+        <div class="ds-msg-rule opacity-70"></div>
+
+        <div class="px-6 py-2.5 flex flex-wrap items-center justify-center gap-6 sm:gap-10">
+          <button type="button" data-note-next="${idx}" class="ds-msg-btn">
+            <span class="ds-key-badge !text-[#7dd387] !border-[#7dd387]/50">A</span>
+            <span>${idx < TUTORIAL_NOTES.length - 1 ? t('noteNext') : t('noteRestart')}</span>
+          </button>
+          <button type="button" data-note-vote="up" data-note-idx="${idx}" class="ds-msg-btn ${voted === 'up' ? '!text-[#ffcf7a]' : ''}">
+            <span class="ds-key-badge">+</span>
+            <span>${t('noteGood')}</span>
+          </button>
+          <button type="button" data-note-vote="down" data-note-idx="${idx}" class="ds-msg-btn ${voted === 'down' ? '!text-[#e07070]' : ''}">
+            <span class="ds-key-badge">&minus;</span>
+            <span>${t('noteBad')}</span>
+          </button>
+        </div>
+        <div class="ds-msg-rule"></div>
+      </div>`;
+  };
+
+  const activeIdx = Math.min(TUTORIAL_NOTES.length - 1, Math.max(0, state.tutorialActiveIdx || 0));
+  return state.tutorialShowAll
+    ? TUTORIAL_NOTES.map((n, i) => renderNoteBox(n, i)).join('')
+    : renderNoteBox(TUTORIAL_NOTES[activeIdx], activeIdx);
+}
+
+export function renderProfileSheetMarkup(char) {
+  if (!char) return '';
+  const thumbs = [
+    '/assets/art/menu_adventure.jpg',
+    '/assets/art/menu_campfire.jpg',
+    '/assets/art/menu_chronicles.jpg',
+    '/assets/art/menu_profile.jpg',
+  ];
+
+  const charAvatar = char.avatarUrl
+    ? `<img src="${escapeHtml(char.avatarUrl)}" alt="${escapeHtml(char.name)}" class="w-36 h-36 rounded-full object-cover mx-auto border-2 border-[#c88b3a]/60 shadow-[0_0_25px_rgba(0,0,0,0.8)]">`
+    : `<div class="w-36 h-36 rounded-full mx-auto border-2 border-[#c88b3a]/60 bg-gradient-to-b from-[#231d17] to-[#0f1115] flex items-center justify-center font-display text-5xl text-[#e2d9c8] shadow-[0_0_25px_rgba(0,0,0,0.8)]">${escapeHtml((char.name || '?').charAt(0).toUpperCase())}</div>`;
+
+  const maxHp = computeMaxHp(char.classId, char.stats?.constitution);
+  const tags = buildCharacterTags(char);
+  const inv = char.inventory || [];
+  const traits = char.traits || [];
+  const abilities = char.abilities || [];
+
+  const metaRows = [
+    { key: 'Раса', val: getRaceName(char.race) },
+    { key: 'Класс', val: getClassName(char.classId) },
+    { key: 'Уровень', val: String(char.level || 1) },
+    { key: 'Здоровье', val: `${maxHp} HP` },
+    { key: 'Предметов', val: String(inv.length) },
+  ];
+
+  return `
+    <div class="rpg-sheet grid lg:grid-cols-12 overflow-hidden">
+      <!-- Левая колонка персонажа -->
+      <aside class="rpg-sidebar lg:col-span-3 p-6 sm:p-7 flex flex-col justify-between">
+        <div>
+          <div class="text-center text-[#c88b3a] mb-4 flex justify-center">
+            ${crestIcon('w-5 h-5')}
+          </div>
+          <div class="mb-5">${charAvatar}</div>
+          <div class="text-center mb-6">
+            <h3 class="font-display text-2xl text-[#f3ead8] uppercase tracking-widest break-words">${escapeHtml(char.name)}</h3>
+            <p class="font-display text-xs uppercase tracking-[0.2em] text-[#8fa197] mt-1">${escapeHtml(getClassName(char.classId))}</p>
+          </div>
+
+          <div class="space-y-2.5 text-xs border-t border-[#c88b3a]/15 pt-5">
+            ${metaRows
+              .map(
+                (row) => `
+              <div class="flex items-center justify-between gap-2">
+                <span class="uppercase tracking-[0.12em] text-[#8c8478]">${row.key}</span>
+                <span class="text-[#dcd4c3] font-medium text-right">${escapeHtml(row.val)}</span>
+              </div>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="space-y-2 pt-6 mt-6 border-t border-[#c88b3a]/15">
+          <button data-char-edit="${escapeHtml(char.id)}" class="btn-iron w-full !py-2 !text-xs">Редактировать</button>
+          <button data-char-delete="${escapeHtml(char.id)}" class="w-full py-2 text-xs font-display uppercase tracking-[0.14em] text-[#c96a6a] border border-[#7a2828]/50 hover:bg-[#7a2828]/25 transition-colors">Удалить героя</button>
+        </div>
+      </aside>
+
+      <!-- Правая панель характеристик и инвентаря -->
+      <div class="lg:col-span-9 p-6 sm:p-8 space-y-7 relative">
+        <div class="grid md:grid-cols-12 gap-8">
+          <div class="md:col-span-7">
+            <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2 mb-4">
+              <h4 class="font-display text-xl text-[#9cb3a6] uppercase tracking-[0.16em]">Сведения</h4>
+              <span class="text-[#c88b3a] text-sm">✦</span>
+            </div>
+            ${
+              char.description
+                ? `<p class="font-lore text-lg text-[#cfc7b8] leading-relaxed whitespace-pre-line">${escapeHtml(char.description)}</p>`
+                : `<p class="font-lore italic text-base text-[#7f786d]">Описание героя пока не заполнено. Нажми «Редактировать», чтобы вписать его историю.</p>`
+            }
+          </div>
+
+          <div class="md:col-span-5">
+            <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2 mb-4">
+              <h4 class="font-display text-xl text-[#9cb3a6] uppercase tracking-[0.16em]">Параметры</h4>
+              <span class="text-[#c88b3a] text-xs font-display">HP ${maxHp}</span>
+            </div>
+            <div class="space-y-2.5">
+              ${STAT_META.map((st) => {
+                const val = Number(char.stats?.[st.key] ?? 10);
+                const pct = Math.min(100, Math.round((val / 20) * 100));
+                return `
+                  <div class="grid grid-cols-12 items-center gap-2">
+                    <span class="col-span-5 text-[11px] uppercase tracking-[0.1em] text-[#b4ab9c]">${st.label}</span>
+                    <div class="col-span-5 rpg-stat-track">
+                      <div class="rpg-stat-fill" style="width:${pct}%"></div>
+                    </div>
+                    <span class="col-span-2 text-right text-xs font-mono text-[#e2d9c8]">${val}</span>
+                  </div>`;
+              }).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap gap-2">
+          ${tags.map((kw) => `<span class="rpg-tag">${escapeHtml(kw)}</span>`).join('')}
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          ${thumbs
+            .map(
+              (src) => `
+            <div class="rpg-thumb aspect-[16/10]">
+              <img src="${src}" alt="Локация" class="w-full h-full object-cover pixel-art" />
+            </div>`
+            )
+            .join('')}
+        </div>
+
+        <div class="grid sm:grid-cols-3 gap-6 pt-3 border-t border-[#c88b3a]/15">
+          <div>
+            <div class="flex items-center justify-between mb-3">
+              <h4 class="font-display text-base text-[#9cb3a6] uppercase tracking-[0.14em]">Инвентарь</h4>
+              <span class="text-[#c88b3a] text-xs" title="◆ экипировано / ◇ в рюкзаке">⚔</span>
+            </div>
+            <ul class="space-y-1.5 text-sm text-[#c8c0b1] mb-3">
+              ${
+                inv.length > 0
+                  ? inv
+                      .map(
+                        (item, idx) => `
+                    <li class="flex items-center justify-between gap-2 group">
+                      <button type="button" data-inv-toggle="${idx}" class="text-left flex items-center gap-2 hover:text-[#f3ead8] truncate" title="Переключить экипировку">
+                        <span class="${item.equipped ? 'text-[#c88b3a]' : 'text-[#7c8c84]'}">${item.equipped ? '◆' : '◇'}</span>
+                        <span class="truncate">${escapeHtml(item.name)}</span>
+                      </button>
+                      <button type="button" data-inv-remove="${idx}" class="text-[#7c7469] hover:text-[#d96b6b] text-xs px-1 opacity-70 group-hover:opacity-100" title="Убрать">&times;</button>
+                    </li>`
+                      )
+                      .join('')
+                  : `<li class="text-xs italic text-[#7f786d]">Рюкзак пуст</li>`
+              }
+            </ul>
+            <form id="quickInvForm" class="flex gap-1.5">
+              <input id="quickInvInput" type="text" placeholder="+ Предмет..." class="ds-input !py-1.5 !px-2.5 !text-xs" />
+              <button type="submit" class="btn-iron !py-1.5 !px-2.5 !text-xs">+</button>
+            </form>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between mb-3">
+              <h4 class="font-display text-base text-[#9cb3a6] uppercase tracking-[0.14em]">Черты</h4>
+              <span class="text-[#c88b3a] text-xs">✦</span>
+            </div>
+            <ul class="space-y-1.5 text-sm text-[#c8c0b1]">
+              ${
+                traits.length > 0
+                  ? traits
+                      .map(
+                        (tr, i) => `
+                    <li><span class="${i % 2 === 0 ? 'text-[#c88b3a]' : 'text-[#9cb3a6]'} mr-2">${i % 2 === 0 ? '◆' : '◇'}</span>${escapeHtml(tr)}</li>`
+                      )
+                      .join('')
+                  : `<li class="text-xs italic text-[#7f786d]">Черты не указаны</li>`
+              }
+            </ul>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between mb-3">
+              <h4 class="font-display text-base text-[#9cb3a6] uppercase tracking-[0.14em]">Способности</h4>
+              <span class="text-[#c88b3a] text-xs">⚡</span>
+            </div>
+            <ul class="space-y-1.5 text-sm text-[#c8c0b1]">
+              ${
+                abilities.length > 0
+                  ? abilities
+                      .map(
+                        (ab, i) => `
+                    <li><span class="${i % 2 === 0 ? 'text-[#c88b3a]' : 'text-[#9cb3a6]'} mr-2">${i % 2 === 0 ? '◆' : '◇'}</span>${escapeHtml(ab)}</li>`
+                      )
+                      .join('')
+                  : `<li class="text-xs italic text-[#7f786d]">Способности не указаны</li>`
+              }
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+export function renderDraftAvatarMarkup(draft) {
+  return draft.avatarUrl
+    ? `<img src="${escapeHtml(draft.avatarUrl)}" alt="Портрет" class="w-40 h-40 rounded-full object-cover mx-auto border-2 border-[#c88b3a]/60 shadow-[0_0_25px_rgba(0,0,0,0.85)]">`
+    : `<div class="w-40 h-40 rounded-full mx-auto border-2 border-[#c88b3a]/40 bg-gradient-to-b from-[#231d17] to-[#0f1115] flex flex-col items-center justify-center text-[#9c9484]">
+         <span class="font-display text-4xl text-[#e2d9c8]">${escapeHtml((draft.name || '?').charAt(0).toUpperCase())}</span>
+         <span class="text-[10px] uppercase tracking-widest mt-1">Портрет</span>
+       </div>`;
+}
+
+export function renderDraftTagsMarkup(draft) {
+  const maxHp = computeMaxHp(draft.classId, draft.stats?.constitution);
+  const liveTags = buildCharacterTags(draft);
+  return `
+    <div class="flex items-center justify-between">
+      <span class="font-display text-xs uppercase tracking-[0.18em] text-[#c88b3a]">Теги героя</span>
+      <span class="text-xs font-mono text-[#9cb3a6]">HP: ${maxHp}</span>
+    </div>
+    <p class="text-xs text-[#8b8579]">Формируются автоматически из расы, класса, ключевых характеристик и черт.</p>
+    <div class="flex flex-wrap gap-2">
+      ${liveTags.map((tag) => `<span class="rpg-tag">${escapeHtml(tag)}</span>`).join('')}
+    </div>`;
+}
+
+export function renderDraftStatsMarkup(draft) {
+  const usedPoints = STAT_META.reduce((sum, s) => sum + Number(draft.stats?.[s.key] ?? 10), 0);
+  const remainingPoints = TOTAL_STAT_POINTS - usedPoints;
+  return `
+    <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2">
+      <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#9cb3a6]">Характеристики</h3>
+      <div class="text-xs font-mono ${remainingPoints < 0 ? 'text-[#d96b6b]' : 'text-[#c88b3a]'}">
+        Очков осталось: <span class="font-bold text-sm">${remainingPoints}</span>
+      </div>
+    </div>
+
+    <div class="grid sm:grid-cols-2 gap-4">
+      ${STAT_META.map((st) => {
+        const val = Number(draft.stats?.[st.key] ?? 10);
+        const pct = Math.min(100, Math.round((val / 20) * 100));
+        return `
+          <div class="p-3 bg-[#0e1014]/90 border border-[#c88b3a]/15 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs uppercase tracking-[0.12em] text-[#cfc7b8]">${st.label}</span>
+              <div class="flex items-center gap-2">
+                <button type="button" data-stat-dec="${st.key}" class="stat-step-btn" ${val <= 6 ? 'disabled' : ''}>&minus;</button>
+                <span class="w-6 text-center font-mono text-sm text-[#f3ead8]">${val}</span>
+                <button type="button" data-stat-inc="${st.key}" class="stat-step-btn" ${val >= 20 || remainingPoints <= 0 ? 'disabled' : ''}>+</button>
+              </div>
+            </div>
+            <div class="rpg-stat-track">
+              <div class="h-full bg-gradient-to-r from-[#6e7f77] to-[#9cb3a6] transition-all duration-200" style="width:${pct}%"></div>
+            </div>
+          </div>`;
+      }).join('')}
+    </div>`;
+}
+
+export function renderDraftListsMarkup(draft) {
+  return `
+    <div>
+      <h4 class="font-display text-sm uppercase tracking-[0.14em] text-[#9cb3a6] mb-3">Инвентарь</h4>
+      <ul class="space-y-1.5 text-sm text-[#c8c0b1] mb-3">
+        ${(draft.inventory || [])
+          .map(
+            (item, i) => `
+          <li class="flex items-center justify-between gap-2">
+            <span class="truncate"><span class="text-[#c88b3a] mr-1.5">◆</span>${escapeHtml(item.name)}</span>
+            <button type="button" data-draft-remove-inv="${i}" class="text-[#7c7469] hover:text-[#d96b6b] px-1">&times;</button>
+          </li>`
+          )
+          .join('')}
+      </ul>
+      <div class="flex gap-1.5">
+        <input id="draftInvInput" type="text" placeholder="Предмет..." class="ds-input !py-1.5 !px-2.5 !text-xs" />
+        <button type="button" id="draftInvAdd" class="btn-iron !py-1.5 !px-2.5 !text-xs">+</button>
+      </div>
+    </div>
+
+    <div>
+      <h4 class="font-display text-sm uppercase tracking-[0.14em] text-[#9cb3a6] mb-3">Черты</h4>
+      <ul class="space-y-1.5 text-sm text-[#c8c0b1] mb-3">
+        ${(draft.traits || [])
+          .map(
+            (tr, i) => `
+          <li class="flex items-center justify-between gap-2">
+            <span class="truncate"><span class="text-[#9cb3a6] mr-1.5">◇</span>${escapeHtml(tr)}</span>
+            <button type="button" data-draft-remove-trait="${i}" class="text-[#7c7469] hover:text-[#d96b6b] px-1">&times;</button>
+          </li>`
+          )
+          .join('')}
+      </ul>
+      <div class="flex gap-1.5">
+        <input id="draftTraitInput" type="text" placeholder="Черта..." class="ds-input !py-1.5 !px-2.5 !text-xs" />
+        <button type="button" id="draftTraitAdd" class="btn-iron !py-1.5 !px-2.5 !text-xs">+</button>
+      </div>
+    </div>
+
+    <div>
+      <h4 class="font-display text-sm uppercase tracking-[0.14em] text-[#9cb3a6] mb-3">Способности</h4>
+      <ul class="space-y-1.5 text-sm text-[#c8c0b1] mb-3">
+        ${(draft.abilities || [])
+          .map(
+            (ab, i) => `
+          <li class="flex items-center justify-between gap-2">
+            <span class="truncate"><span class="text-[#c88b3a] mr-1.5">◆</span>${escapeHtml(ab)}</span>
+            <button type="button" data-draft-remove-ability="${i}" class="text-[#7c7469] hover:text-[#d96b6b] px-1">&times;</button>
+          </li>`
+          )
+          .join('')}
+      </ul>
+      <div class="flex gap-1.5">
+        <input id="draftAbilityInput" type="text" placeholder="Умение..." class="ds-input !py-1.5 !px-2.5 !text-xs" />
+        <button type="button" id="draftAbilityAdd" class="btn-iron !py-1.5 !px-2.5 !text-xs">+</button>
+      </div>
+    </div>`;
+}
 
 export const pages = {
   login() {
     return `
-      <div class="min-h-screen bg-[var(--background)] text-white flex items-center justify-center p-6">
-        <div class="w-full max-w-md">
-          <div class="bg-black/50 rounded-xl p-8 border border-gray-800">
+      <div class="min-h-screen relative flex items-center justify-center p-6 overflow-hidden bg-[#0b0d10]">
+        <img src="/assets/art/menu_campfire.jpg" alt="" class="absolute inset-0 w-full h-full object-cover pixel-art opacity-75 vivid-art" />
+        <div class="absolute inset-0 bg-gradient-to-b from-[#0b0d10]/55 via-[#0b0d10]/30 to-[#0b0d10]/75"></div>
+        ${bonfireEffects('login')}
+
+        <div class="relative z-10 w-full max-w-md page-enter">
+          <button id="back" class="ds-nav-link mb-6 inline-flex items-center gap-2">&larr; ${t('back')}</button>
+
+          <div class="grimoire-card p-8 sm:p-10 backdrop-blur-md !bg-[#0d1015]/82">
             <div class="text-center mb-8">
-              <div class="w-16 h-16 bg-gradient-to-br from-[var(--primary)] to-[var(--secondary)] rounded-lg flex items-center justify-center mx-auto mb-4">
-                <svg class="w-8 h-8 text-white" fill="currentColor" viewBox="0 0 24 24">
-                  <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
-                </svg>
+              <div class="w-12 h-12 mx-auto mb-4 flex items-center justify-center border border-[#c88b3a]/50 bg-[#0b0d10]/80 text-[#c88b3a]">
+                ${crestIcon('w-6 h-6')}
               </div>
-              <h2 class="text-2xl font-bold">${t('login')}</h2>
-              <p class="text-gray-400 mt-2">${t('welcomeBack')}</p>
+              <h2 class="font-display text-2xl sm:text-3xl text-[#efe7d6] uppercase tracking-widest">${t('login')}</h2>
+              <p class="font-lore italic text-lg text-[#b4ab9c] mt-1">${t('welcomeBack')}</p>
+              <div class="ornament-divider mt-4"><span class="ornament-diamond"></span></div>
             </div>
-            <form id="loginForm" class="space-y-4">
+
+            <form id="loginForm" class="space-y-5">
               <div>
-                <label class="block text-sm font-medium mb-1">${t('email')}</label>
-                <input type="email" name="email" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2" required />
+                <label class="block text-xs uppercase tracking-[0.14em] text-[#cfc6b6] mb-2">${t('email')}</label>
+                <input type="email" name="email" placeholder="wanderer@lordran.org" class="ds-input" required />
               </div>
               <div>
-                <label class="block text-sm font-medium mb-1">${t('password')}</label>
-                <input type="password" name="password" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2" required />
+                <label class="block text-xs uppercase tracking-[0.14em] text-[#cfc6b6] mb-2">${t('password')}</label>
+                <input type="password" name="password" placeholder="••••••••" class="ds-input" required />
               </div>
-              <div class="flex items-center justify-between">
-                <label class="flex items-center"><input type="checkbox" class="mr-2"><span class="text-sm">${t('rememberMe')}</span></label>
-                <a class="text-sm text-[var(--primary)] hover:text-[var(--primary)]/80" href="#">${t('forgotPassword')}</a>
+              <div class="flex items-center justify-between text-xs text-[#a8a093]">
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" class="accent-[#c88b3a]">
+                  <span>${t('rememberMe')}</span>
+                </label>
+                <span class="opacity-65">${t('forgotPassword')}</span>
               </div>
-              <button type="submit" class="w-full bg-gradient-to-r from-[var(--primary)] to-[var(--secondary)] hover:from-[var(--primary)]/90 hover:to-[var(--secondary)]/90 py-2 rounded-lg font-semibold transition-all">${t('login')}</button>
-              <div class="text-center text-sm text-gray-400 mt-4">
-                ${t('needAccount')} <button type="button" id="goRegister" class="text-[var(--primary)] hover:text-[var(--primary)]/80 font-medium">${t('register')}</button>
+              <button type="submit" class="btn-ember w-full mt-2">${t('login')}</button>
+
+              <div class="text-center text-sm text-[#a8a093] pt-4 border-t border-[#c88b3a]/15">
+                ${t('needAccount')}
+                <button type="button" id="goRegister" class="text-[#c88b3a] hover:text-[#e3a857] ml-1 underline underline-offset-4">${t('register')}</button>
               </div>
             </form>
           </div>
@@ -42,34 +576,57 @@ export const pages = {
 
   register() {
     return `
-      <div class="min-h-screen bg-[var(--background)] text-white flex items-center justify-center p-6">
-        <div class="w-full max-w-md">
-          <div class="bg-black/50 rounded-xl p-8 border border-gray-800">
-            <div class="text-center mb-8">
-              <div class="w-16 h-16 bg-gradient-to-br from-[var(--primary)] to-[var(--secondary)] rounded-lg flex items-center justify-center mx-auto mb-4">
-                <svg class="w-8 h-8 text-white" fill="currentColor" viewBox="0 0 24 24">
-                  <path d="M16 11c1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 3-1.34 3-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3z"/>
-                </svg>
+      <div class="min-h-screen relative flex items-center justify-center p-6 overflow-hidden bg-[#0b0d10]">
+        <img src="/assets/art/menu_adventure.jpg" alt="" class="absolute inset-0 w-full h-full object-cover pixel-art opacity-70 vivid-art" />
+        <div class="absolute inset-0 bg-gradient-to-b from-[#0b0d10]/55 via-[#0b0d10]/30 to-[#0b0d10]/75"></div>
+        ${bonfireEffects('register')}
+
+        <div class="relative z-10 w-full max-w-md page-enter">
+          <button id="back" class="ds-nav-link mb-6 inline-flex items-center gap-2">&larr; ${t('back')}</button>
+
+          <div class="grimoire-card p-8 sm:p-10 backdrop-blur-md !bg-[#0d1015]/82">
+            <div class="text-center mb-7">
+              <div class="w-12 h-12 mx-auto mb-4 flex items-center justify-center border border-[#c88b3a]/50 bg-[#0b0d10]/80 text-[#c88b3a]">
+                ${crestIcon('w-6 h-6')}
               </div>
-              <h2 class="text-2xl font-bold">${t('register')}</h2>
-              <p class="text-gray-400 mt-2">${t('createYourAccount')}</p>
+              <h2 class="font-display text-2xl sm:text-3xl text-[#efe7d6] uppercase tracking-widest">${t('register')}</h2>
+              <p class="font-lore italic text-lg text-[#b4ab9c] mt-1">${t('createYourAccount')}</p>
+              <div class="ornament-divider mt-4"><span class="ornament-diamond"></span></div>
             </div>
-            <form id="registerForm" class="space-y-4">
+
+            <form id="registerForm" class="space-y-4" novalidate>
               <div>
-                <label class="block text-sm font-medium mb-1">${t('email')}</label>
-                <input type="email" name="email" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2" required />
+                <label class="block text-xs uppercase tracking-[0.14em] text-[#cfc6b6] mb-1.5">Никнейм</label>
+                <input id="regUsername" type="text" name="username" placeholder="Siegward_77" minlength="3" maxlength="24" class="ds-input" required />
+                <div id="regUsernameHint" class="field-hint field-hint--muted">От 3 до 24 символов: буквы, цифры, «_» или «-»</div>
               </div>
+
               <div>
-                <label class="block text-sm font-medium mb-1">${t('password')}</label>
-                <input type="password" name="password" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2" required minlength="6" />
+                <label class="block text-xs uppercase tracking-[0.14em] text-[#cfc6b6] mb-1.5">${t('email')}</label>
+                <input id="regEmail" type="email" name="email" placeholder="wanderer@example.com" class="ds-input" required />
+                <div id="regEmailHint" class="field-hint field-hint--muted">Укажи действующий адрес электронной почты</div>
               </div>
+
               <div>
-                <label class="block text-sm font-medium mb-1">${t('confirmPassword')}</label>
-                <input type="password" name="confirmPassword" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2" required minlength="6" />
+                <label class="block text-xs uppercase tracking-[0.14em] text-[#cfc6b6] mb-1.5">${t('password')}</label>
+                <input id="regPassword" type="password" name="password" placeholder="Минимум 6 символов" class="ds-input" required minlength="6" />
+                <div class="mt-2 h-1 bg-white/10 overflow-hidden">
+                  <div id="regPassBar" class="h-full w-0 transition-all duration-300"></div>
+                </div>
+                <div id="regPassHint" class="field-hint field-hint--muted">Минимум 6 символов (лучше с цифрами и заглавными)</div>
               </div>
-              <button type="submit" class="w-full bg-gradient-to-r from-[var(--primary)] to-[var(--secondary)] hover:from-[var(--primary)]/90 hover:to-[var(--secondary)]/90 py-2 rounded-lg font-semibold transition-all">${t('createAccount')}</button>
-              <div class="text-center text-sm text-gray-400 mt-4">
-                ${t('alreadyHaveAccount')} <button type="button" id="goLogin" class="text-[var(--primary)] hover:text-[var(--primary)]/80 font-medium">${t('login')}</button>
+
+              <div>
+                <label class="block text-xs uppercase tracking-[0.14em] text-[#cfc6b6] mb-1.5">${t('confirmPassword')}</label>
+                <input id="regConfirm" type="password" name="confirmPassword" placeholder="Повторите пароль" class="ds-input" required minlength="6" />
+                <div id="regConfirmHint" class="field-hint field-hint--muted"></div>
+              </div>
+
+              <button type="submit" class="btn-ember w-full mt-2">${t('createAccount')}</button>
+
+              <div class="text-center text-sm text-[#a8a093] pt-4 border-t border-[#c88b3a]/15">
+                ${t('alreadyHaveAccount')}
+                <button type="button" id="goLogin" class="text-[#c88b3a] hover:text-[#e3a857] ml-1 underline underline-offset-4">${t('login')}</button>
               </div>
             </form>
           </div>
@@ -78,105 +635,384 @@ export const pages = {
   },
 
   landing() {
+    const activeScene = HERO_SCENES.find((s) => s.id === state.heroScene) || HERO_SCENES[0];
+    const soundBtn = `<button id="navBonfireSound" class="ds-nav-link !text-base" title="${state.ambienceEnabled ? t('bonfireOn') : t('bonfireOff')}">${state.ambienceEnabled ? '🔊' : '🔇'}</button>`;
     const authNav = !state.user
-      ? `<button id="toLogin" class="hover:text-[var(--primary)] transition-colors">${t('login')}</button>
-         <button id="toRegister" class="bg-gradient-to-r from-[var(--primary)] to-[var(--secondary)] px-4 py-2 rounded-lg hover:from-[var(--primary)]/90 hover:to-[var(--secondary)]/90">${t('register')}</button>`
-      : `<button id="toProfile" class="hover:text-[var(--primary)] transition-colors">${t('profile')}</button>
-         <button id="toTutorial" class="hover:text-[var(--primary)] transition-colors">${t('howToPlay')}</button>
-         <button id="toSettings" class="hover:text-[var(--primary)] transition-colors">${t('settings')}</button>
-         <button id="doLogout" class="text-red-400 hover:text-red-300 transition-colors">${t('logout')}</button>`;
+      ? `${soundBtn}
+         <button id="toSettings" class="ds-nav-link">${t('settings')}</button>
+         <button id="toLogin" class="ds-nav-link">${t('login')}</button>
+         <button id="toRegister" class="btn-ember !py-2 !px-4 !text-xs">${t('register')}</button>`
+      : `${soundBtn}
+         <button id="toProfile" class="ds-nav-link">${t('profile')}</button>
+         <button id="toSettings" class="ds-nav-link">${t('settings')}</button>
+         <button id="doLogout" class="ds-nav-link !text-[#c96a6a] hover:!text-[#e88585]">${t('logout')}</button>`;
 
-    const steps = [
-      { title: t('createRoom'), desc: "Нажми 'Новая игра' и получи уникальный код комнаты" },
-      { title: t('joinByCode'), desc: 'Поделись кодом с друзьями, максимум 4 игрока' },
-      { title: t('setPlot'), desc: 'Выбери тон повествования: эпический, тёмный или юмористический' },
-      { title: 'Играй с Мастером', desc: 'Мастер подземелий ведёт историю и реагирует на ваши действия' },
+    const chapters = [
+      {
+        num: 'I',
+        tag: t('ch1Tag'),
+        title: t('newGame'),
+        desc: t('ch1Desc'),
+        img: '/assets/art/menu_adventure.jpg',
+        action: 'new-game',
+        btn: t('createRoom'),
+      },
+      {
+        num: 'II',
+        tag: t('ch2Tag'),
+        title: t('joinRoom'),
+        desc: t('ch2Desc'),
+        img: '/assets/art/menu_campfire.jpg',
+        action: 'join-room',
+        btn: t('joinByCode'),
+      },
+      {
+        num: 'III',
+        tag: t('ch3Tag'),
+        title: t('continue'),
+        desc: t('ch3Desc'),
+        img: '/assets/art/menu_chronicles.jpg',
+        action: 'continue',
+        btn: t('continue'),
+      },
+      {
+        num: 'IV',
+        tag: t('ch4Tag'),
+        title: t('profile'),
+        desc: t('ch4Desc'),
+        img: '/assets/art/menu_profile.jpg',
+        action: 'profile',
+        btn: t('profile'),
+      },
     ];
 
     return `
-      <div class="min-h-screen bg-[var(--background)] text-white relative overflow-hidden">
-        <div class="fixed inset-0 overflow-hidden pointer-events-none">
-          <div class="absolute top-20 left-10 w-3 h-3 bg-[var(--primary)] rounded-full animate-pulse"></div>
-          <div class="absolute top-40 right-20 w-2 h-2 bg-[var(--secondary)] rounded-full animate-ping"></div>
-          <div class="absolute bottom-32 left-1/3 w-2.5 h-2.5 bg-[var(--primary)] rounded-full animate-pulse"></div>
-        </div>
-        <div class="relative z-10 container mx-auto px-6 py-12">
-          <header class="flex justify-between items-center mb-20">
-            <div class="flex items-center space-x-3">
-              <div class="w-12 h-12 bg-gradient-to-br from-[var(--primary)] to-[var(--secondary)] rounded-lg flex items-center justify-center">
-                <svg class="w-8 h-8 text-white" fill="currentColor" viewBox="0 0 24 24">
-                  <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
-                </svg>
-              </div>
-              <h1 class="text-3xl font-bold bg-gradient-to-r from-[var(--primary)] to-[var(--secondary)] bg-clip-text text-transparent">Neuro D&amp;D</h1>
+      <div class="min-h-screen bg-[#0b0d10] text-[#e2d9c8]">
+        <!-- Верхняя панель -->
+        <header class="ds-navbar fixed top-0 inset-x-0 z-40">
+          <div class="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
+            <div class="hidden sm:flex items-center gap-6">
+              <a href="#chronicles" class="ds-nav-link">${t('navPath')}</a>
+              <button id="toTutorial" class="ds-nav-link">${t('howToPlay')}</button>
             </div>
-            <nav class="flex items-center space-x-6">${authNav}</nav>
-          </header>
 
-          <div class="text-center mb-20">
-            <h2 class="text-5xl md:text-7xl font-bold mb-6 leading-tight">${t('sceneDescription')}</h2>
-            <p class="text-xl text-gray-300 mb-12 max-w-3xl mx-auto">${t('gameReady')}</p>
-            <div class="flex flex-col sm:flex-row gap-4 justify-center mb-16">
-              <button id="btnCreateRoom" class="bg-gradient-to-r from-[var(--primary)] to-[var(--secondary)] hover:from-[var(--primary)]/90 hover:to-[var(--secondary)]/90 px-8 py-4 rounded-xl font-semibold text-lg transition-all transform hover:scale-105 shadow-lg">${t('newGame')}</button>
-              <button id="btnJoinRoom" class="border-2 border-[var(--primary)] hover:bg-[var(--primary)]/10 px-8 py-4 rounded-xl font-semibold text-lg transition-all">${t('joinRoom')}</button>
-              <button id="btnContinue" class="border-2 border-[var(--secondary)] hover:bg-[var(--secondary)]/10 px-8 py-4 rounded-xl font-semibold text-lg transition-all">${t('continue')}</button>
+            <div class="flex items-center gap-2.5 text-[#efe7d6]">
+              <span class="text-[#c88b3a]">${crestIcon('w-5 h-5')}</span>
+              <span class="font-display text-base sm:text-lg tracking-[0.2em] uppercase">Neuro D&amp;D</span>
+            </div>
+
+            <nav class="flex items-center gap-4 sm:gap-5">${authNav}</nav>
+          </div>
+        </header>
+
+        <!-- Главный баннер -->
+        <section class="relative min-h-[88vh] flex items-center justify-center pt-16 overflow-hidden dark-vignette">
+          <img
+            src="${activeScene.img}"
+            alt="${t(activeScene.nameKey)}"
+            class="absolute inset-0 w-full h-full object-cover object-center pixel-art opacity-95 vivid-art"
+          />
+          <div class="absolute inset-0 bg-gradient-to-b from-[#0b0d10]/55 via-[#0b0d10]/15 to-[#0b0d10]/88"></div>
+          ${bonfireEffects('hero')}
+
+          <div class="relative z-10 max-w-4xl mx-auto px-6 text-center py-20">
+            <p class="anim-hero-epigraph font-lore italic text-xl sm:text-2xl text-[#efe5d4] drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] tracking-wide mb-3">
+              ${t('heroEpigraph')}
+            </p>
+            <h1 class="anim-hero-title font-display text-5xl sm:text-7xl md:text-8xl font-semibold text-[#faf3e4] tracking-[0.12em] uppercase drop-shadow-[0_6px_28px_rgba(0,0,0,0.95)]">
+              Neuro D&amp;D
+            </h1>
+            <div class="ornament-divider my-6 anim-hero-sub">
+              <span class="ornament-diamond"></span>
+            </div>
+            <p class="anim-hero-sub font-lore text-lg sm:text-2xl text-[#e5dccb] drop-shadow-[0_2px_12px_rgba(0,0,0,0.95)] max-w-2xl mx-auto leading-relaxed mb-10">
+              ${t('heroSubtitle')}
+            </p>
+
+            <div class="anim-hero-actions flex flex-col sm:flex-row items-center justify-center gap-4">
+              <button id="btnCreateRoom" class="btn-ember w-full sm:w-auto">${t('newGame')}</button>
+              <button id="btnJoinRoom" class="btn-iron w-full sm:w-auto">${t('joinRoom')}</button>
+              <button id="btnContinue" class="btn-iron w-full sm:w-auto">${t('continue')}</button>
             </div>
           </div>
 
-          <div class="mb-20">
-            <h3 class="text-3xl font-bold text-center mb-12">${t('howToPlay')}</h3>
-            <div class="grid md:grid-cols-4 gap-8 max-w-6xl mx-auto">
-              ${steps
-                .map(
-                  (s, i) => `
-                <div class="text-center p-6 rounded-xl bg-black/50 border border-gray-800 hover:border-[var(--primary)]/50 transition-all">
-                  <div class="w-12 h-12 bg-gradient-to-r from-[var(--primary)] to-[var(--secondary)] rounded-full flex items-center justify-center mx-auto mb-4 text-lg font-bold">${i + 1}</div>
-                  <h4 class="text-xl font-semibold mb-2">${s.title}</h4>
-                  <p class="text-gray-400">${s.desc}</p>
-                </div>`
-                )
+          <div class="absolute bottom-0 inset-x-0 z-20">
+            ${tornEdge('#1f1b17', 'top')}
+          </div>
+        </section>
+
+        <!-- Секция тёмного состаренного папируса -->
+        <section class="papyrus-section py-16 sm:py-22 px-6 relative">
+          <div class="max-w-5xl mx-auto text-center reveal">
+            <p class="font-display text-xs uppercase tracking-[0.28em] text-[#c88b3a] mb-3">${t('papyrusTag')}</p>
+            <h2 class="font-lore italic text-3xl sm:text-5xl font-semibold text-[#ede3d2] mb-6">
+              ${t('papyrusTitle')}
+            </h2>
+            <p class="font-lore text-lg sm:text-xl text-[#b6aa97] max-w-2xl mx-auto leading-relaxed mb-12">
+              ${t('papyrusDesc')}
+            </p>
+
+            <div class="grid sm:grid-cols-3 gap-6 text-left max-w-4xl mx-auto">
+              <div class="p-6 border border-[#c88b3a]/20 bg-[#141210]/70 hover:border-[#c88b3a]/50 transition-colors">
+                <div class="font-display text-xs uppercase tracking-[0.2em] text-[#c88b3a] mb-1.5">${t('pillar1Tag')}</div>
+                <div class="font-lore text-2xl font-semibold text-[#efe6d6] mb-1.5">${t('pillar1Title')}</div>
+                <p class="text-sm text-[#9c9284] leading-relaxed">${t('pillar1Desc')}</p>
+              </div>
+              <div class="p-6 border border-[#c88b3a]/20 bg-[#141210]/70 hover:border-[#c88b3a]/50 transition-colors">
+                <div class="font-display text-xs uppercase tracking-[0.2em] text-[#c88b3a] mb-1.5">${t('pillar2Tag')}</div>
+                <div class="font-lore text-2xl font-semibold text-[#efe6d6] mb-1.5">${t('pillar2Title')}</div>
+                <p class="text-sm text-[#9c9284] leading-relaxed">${t('pillar2Desc')}</p>
+              </div>
+              <div class="p-6 border border-[#c88b3a]/20 bg-[#141210]/70 hover:border-[#c88b3a]/50 transition-colors">
+                <div class="font-display text-xs uppercase tracking-[0.2em] text-[#c88b3a] mb-1.5">${t('pillar3Tag')}</div>
+                <div class="font-lore text-2xl font-semibold text-[#efe6d6] mb-1.5">${t('pillar3Title')}</div>
+                <p class="text-sm text-[#9c9284] leading-relaxed">${t('pillar3Desc')}</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Рваный переход обратно в обсидиан -->
+        <div class="bg-[#1f1b17]">
+          ${tornEdge('#0b0d10', 'bottom')}
+        </div>
+
+        <!-- Зигзаг-меню разделов («Путь Странника») -->
+        <section id="chronicles" class="py-20 sm:py-28 px-6 relative">
+          <div class="max-w-5xl mx-auto">
+            <div class="text-center mb-16 sm:mb-20 reveal">
+              <p class="font-display text-xs uppercase tracking-[0.28em] text-[#c88b3a] mb-3">${t('sectionsLabel')}</p>
+              <h2 class="font-display text-3xl sm:text-4xl text-[#f3ead8] uppercase tracking-[0.14em]">${t('wandererPath')}</h2>
+              <div class="ornament-divider mt-5"><span class="ornament-diamond"></span></div>
+            </div>
+
+            <div class="space-y-16 sm:space-y-24 relative">
+              <div class="hidden md:block absolute left-1/2 top-4 bottom-4 w-px -translate-x-1/2 bg-gradient-to-b from-transparent via-[#c88b3a]/30 to-transparent pointer-events-none"></div>
+
+              ${chapters
+                .map((ch, idx) => {
+                  const isReversed = idx % 2 === 1;
+                  return `
+                    <div class="chronicle-row reveal grid md:grid-cols-2 gap-8 md:gap-14 items-center relative">
+                      <div class="hidden md:flex absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10">
+                        <div class="chronicle-node"></div>
+                      </div>
+
+                      <div class="${isReversed ? 'md:order-2' : ''}">
+                        <div class="art-frame aspect-[16/10] cursor-pointer" data-landing-nav="${ch.action}">
+                          <img src="${ch.img}" alt="${ch.title}" class="w-full h-full object-cover pixel-art" />
+                        </div>
+                      </div>
+
+                      <div class="${isReversed ? 'md:order-1 md:text-right' : ''}">
+                        <div class="font-display text-xs uppercase tracking-[0.24em] text-[#c88b3a] mb-2">
+                          ${t('chapterLabel')} ${ch.num} &bull; ${ch.tag}
+                        </div>
+                        <h3 class="font-display text-2xl sm:text-3xl text-[#f3ead8] uppercase tracking-wider mb-4">
+                          ${ch.title}
+                        </h3>
+                        <p class="font-lore text-lg sm:text-xl text-[#a9a091] leading-relaxed mb-6">
+                          ${ch.desc}
+                        </p>
+                        <button data-landing-nav="${ch.action}" class="btn-iron">
+                          ${ch.btn}
+                        </button>
+                      </div>
+                    </div>`;
+                })
                 .join('')}
             </div>
           </div>
-        </div>
+        </section>
+
+        <!-- Подвал -->
+        <footer class="border-t border-[#c88b3a]/15 py-10 px-6 text-center text-xs tracking-[0.16em] uppercase text-[#6e685e]">
+          <div class="flex items-center justify-center gap-2 mb-2 text-[#9c9484]">
+            <span class="text-[#c88b3a]">${crestIcon('w-4 h-4')}</span>
+            <span class="font-display">Neuro D&amp;D</span>
+          </div>
+          <p>Dark Fantasy Tabletop Chronicles</p>
+        </footer>
       </div>`;
   },
 
   'new-game'() {
+    const characters = state.characters || [];
+    const activeCharId = state.selectedCharacterId || characters[0]?.id || null;
+
+    const plotTemplates = [
+      {
+        title: 'Туманная застава',
+        plot: 'Отряд встречает рассвет у заброшенного тракта. В густом тумане вдалеке слышен звон колокола и видны огни чужого лагеря.',
+      },
+      {
+        title: 'Таверна у леса',
+        plot: 'Проливной дождь загнал путников в старую придорожную таверну. Хозяин шепчет о пропавшем караване в соседнем лесу.',
+      },
+      {
+        title: 'Поле забытых клятв',
+        plot: 'Ветер колышет высокую траву на бескрайнем поле, посреди которого стоит древний межевой камень с высеченным предупреждением.',
+      },
+      {
+        title: 'Осаждённая крепость',
+        plot: 'Ночной костёр догорает у каменного моста. За воротами крепости погасли факелы, и стража больше не отвечает на сигналы.',
+      },
+    ];
+
+    const tones = [
+      { value: 'dark_fantasy', label: t('dark'), desc: 'Суровый мир, тайны, высокая цена ошибок' },
+      { value: 'epic_fantasy', label: t('epic'), desc: 'Легендарные походы, древние союзы и битвы' },
+      { value: 'humorous', label: t('humorous'), desc: 'Авантюры, ирония и нелепые случайности' },
+    ];
+
+    const diffs = [
+      { value: 'easy', label: t('easy'), desc: 'Щадящие проверки и фокус на истории' },
+      { value: 'medium', label: t('medium'), desc: 'Баланс между сюжетом и тактикой' },
+      { value: 'hard', label: t('hard'), desc: 'Жестокий мир, каждый бросок решает' },
+    ];
+
     return `
-      <div class="min-h-screen bg-[var(--background)] text-white p-6">
-        <div class="max-w-4xl mx-auto">
-          <button id="back" class="mb-8 flex items-center text-[var(--primary)] hover:text-[var(--primary)]/80">&larr; ${t('back')}</button>
-          <h2 class="text-4xl font-bold mb-8">${t('newGame')}</h2>
-          <form id="newGameForm">
-            <div class="grid lg:grid-cols-2 gap-8">
-              <div class="space-y-6">
-                <div class="bg-black/50 p-6 rounded-xl border border-gray-800">
-                  <h3 class="text-xl font-semibold mb-4">${t('tone')}</h3>
-                  <select id="toneSelect" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2">
-                    <option value="epic_fantasy">${t('epic')}</option>
-                    <option value="dark_fantasy">${t('dark')}</option>
-                    <option value="humorous">${t('humorous')}</option>
-                  </select>
+      <div class="min-h-screen relative bg-[#0b0d10] text-[#e2d9c8] py-8 px-4 sm:px-6 overflow-hidden page-enter">
+        <img src="/assets/art/menu_adventure.jpg" alt="" class="fixed inset-0 w-full h-full object-cover pixel-art opacity-35 vivid-art pointer-events-none" />
+        <div class="fixed inset-0 bg-gradient-to-b from-[#0b0d10]/75 via-[#0b0d10]/72 to-[#0b0d10]/95 pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-5xl mx-auto">
+          <div class="flex items-center justify-between mb-6">
+            <button id="back" class="ds-nav-link inline-flex items-center gap-2">&larr; ${t('back')}</button>
+            <div class="font-display text-xs uppercase tracking-[0.24em] text-[#c88b3a]">${t('ch1Tag')}</div>
+          </div>
+
+          <div class="text-center mb-8">
+            <h2 class="font-display text-3xl sm:text-4xl text-[#f3ead8] uppercase tracking-[0.14em]">${t('newGame')}</h2>
+            <div class="ornament-divider mt-4"><span class="ornament-diamond"></span></div>
+          </div>
+
+          <form id="newGameForm" class="space-y-6">
+            <div class="grid lg:grid-cols-12 gap-6">
+              <!-- Левая колонка: Название, завязка и шаблоны -->
+              <div class="lg:col-span-7 space-y-6">
+                <div class="grimoire-card p-6 space-y-5">
+                  <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#c88b3a] border-b border-[#c88b3a]/20 pb-2">
+                    ${t('setPlot')}
+                  </h3>
+
+                  <div>
+                    <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">${t('campaignName')}</label>
+                    <input id="campaignTitle" name="title" type="text" placeholder="Например: Дорога через Пепельный лес" class="ds-input" required />
+                  </div>
+
+                  <div>
+                    <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">Завязка и место действия</label>
+                    <textarea id="campaignPlot" name="plot" rows="5" placeholder="Опиши, где начинается история — поле, лес, таверна, город или замок — и с чего всё стартует..." class="ds-input resize-y"></textarea>
+                  </div>
+
+                  <div>
+                    <div class="text-[11px] uppercase tracking-[0.16em] text-[#8b8579] mb-2">Быстрые идеи старта:</div>
+                    <div class="flex flex-wrap gap-2">
+                      ${plotTemplates
+                        .map(
+                          (tpl, i) =>
+                            `<button type="button" data-plot-tpl="${i}" data-tpl-title="${escapeHtml(tpl.title)}" data-tpl-plot="${escapeHtml(tpl.plot)}" class="rpg-tag cursor-pointer">${escapeHtml(tpl.title)}</button>`
+                        )
+                        .join('')}
+                    </div>
+                  </div>
                 </div>
-                <div class="bg-black/50 p-6 rounded-xl border border-gray-800">
-                  <h3 class="text-xl font-semibold mb-4">${t('difficulty')}</h3>
-                  <div class="space-y-2">
-                    <label class="flex items-center"><input type="radio" name="difficulty" value="easy" class="mr-2"/> ${t('easy')}</label>
-                    <label class="flex items-center"><input type="radio" name="difficulty" value="medium" class="mr-2" checked/> ${t('medium')}</label>
-                    <label class="flex items-center"><input type="radio" name="difficulty" value="hard" class="mr-2"/> ${t('hard')}</label>
+
+                <!-- Выбор персонажа из профиля (обязательно) -->
+                <div class="grimoire-card p-6 space-y-4">
+                  <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2">
+                    <div class="flex items-center gap-2">
+                      <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#9cb3a6]">Герой для похода</h3>
+                      <span class="text-[10px] font-display uppercase tracking-widest px-2 py-0.5 border border-[#c88b3a]/50 text-[#ffcf7a]">Обязательно</span>
+                    </div>
+                    <button type="button" id="newGameToProfile" class="text-xs text-[#c88b3a] hover:text-[#ffcf7a] underline underline-offset-4">
+                      ${characters.length ? 'Управление героями' : 'Создать героя'}
+                    </button>
+                  </div>
+
+                  ${
+                    characters.length > 0
+                      ? `<div class="grid sm:grid-cols-2 gap-3">
+                          ${characters
+                            .map((c) => {
+                              const isSel = c.id === activeCharId;
+                              return `
+                                <label class="hero-roster-card ${isSel ? 'hero-roster-card--active' : ''} p-3 flex items-center gap-3 cursor-pointer">
+                                  <input type="radio" name="heroId" value="${escapeHtml(c.id)}" class="accent-[#c88b3a]" ${isSel ? 'checked' : ''} required />
+                                  <div class="min-w-0">
+                                    <div class="font-display text-sm text-[#f3ead8] truncate">${escapeHtml(c.name)}</div>
+                                    <div class="text-xs text-[#9cb3a6] truncate">${escapeHtml(getClassName(c.classId))} &bull; ${escapeHtml(getRaceName(c.race))}</div>
+                                  </div>
+                                </label>`;
+                            })
+                            .join('')}
+                        </div>`
+                      : `<div class="p-5 bg-[#0e1014]/90 border border-[#7a2828]/60 text-center space-y-3">
+                          <p class="text-sm text-[#d9c8b4]">Чтобы начать приключение, сначала создай хотя бы одного персонажа.</p>
+                          <button type="button" id="newGameCreateHeroBtn" class="btn-ember !py-2 !px-5 !text-xs">+ Создать персонажа</button>
+                        </div>`
+                  }
+                </div>
+              </div>
+
+              <!-- Правая колонка: Тон, сложность, приватность -->
+              <div class="lg:col-span-5 space-y-6">
+                <div class="grimoire-card p-6 space-y-3">
+                  <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#c88b3a] border-b border-[#c88b3a]/20 pb-2 mb-3">
+                    ${t('tone')}
+                  </h3>
+                  ${tones
+                    .map(
+                      (item, idx) => `
+                    <label class="block p-3.5 bg-[#0e1014]/90 border border-[#c88b3a]/20 hover:border-[#c88b3a]/60 cursor-pointer transition-colors">
+                      <div class="flex items-center gap-2.5">
+                        <input type="radio" name="tone" value="${item.value}" class="accent-[#c88b3a]" ${idx === 0 ? 'checked' : ''} />
+                        <span class="font-display text-sm uppercase tracking-wider text-[#f3ead8]">${item.label}</span>
+                      </div>
+                      <p class="text-xs text-[#9c9484] mt-1 pl-6">${item.desc}</p>
+                    </label>`
+                    )
+                    .join('')}
+                </div>
+
+                <div class="grimoire-card p-6 space-y-3">
+                  <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#c88b3a] border-b border-[#c88b3a]/20 pb-2 mb-3">
+                    ${t('difficulty')}
+                  </h3>
+                  <div class="grid grid-cols-3 gap-2">
+                    ${diffs
+                      .map(
+                        (d) => `
+                      <label class="p-3 bg-[#0e1014]/90 border border-[#c88b3a]/20 hover:border-[#c88b3a]/60 cursor-pointer text-center transition-colors">
+                        <input type="radio" name="difficulty" value="${d.value}" class="accent-[#c88b3a] mb-1.5" ${d.value === 'medium' ? 'checked' : ''} />
+                        <div class="font-display text-xs uppercase tracking-wider text-[#f3ead8]">${d.label}</div>
+                      </label>`
+                      )
+                      .join('')}
+                  </div>
+                </div>
+
+                <div class="grimoire-card p-6 space-y-3">
+                  <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#c88b3a] border-b border-[#c88b3a]/20 pb-2 mb-3">
+                    Доступ к комнате
+                  </h3>
+                  <div class="grid grid-cols-2 gap-3">
+                    <label class="p-3 bg-[#0e1014]/90 border border-[#c88b3a]/20 cursor-pointer flex items-center gap-2">
+                      <input type="radio" name="roomVisibility" value="public" class="accent-[#c88b3a]" checked />
+                      <span class="text-xs uppercase tracking-wider text-[#e2d9c8]">Публичная</span>
+                    </label>
+                    <label class="p-3 bg-[#0e1014]/90 border border-[#c88b3a]/20 cursor-pointer flex items-center gap-2">
+                      <input type="radio" name="roomVisibility" value="private" class="accent-[#c88b3a]" />
+                      <span class="text-xs uppercase tracking-wider text-[#e2d9c8]">По коду</span>
+                    </label>
                   </div>
                 </div>
               </div>
-              <div class="space-y-6">
-                <div class="bg-black/50 p-6 rounded-xl border border-gray-800">
-                  <h3 class="text-xl font-semibold mb-4">${t('setPlot')}</h3>
-                  <textarea placeholder="${t('campaignName')}" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 h-48 resize-none"></textarea>
-                </div>
-              </div>
             </div>
-            <div class="mt-8 text-center">
-              <button type="submit" class="bg-gradient-to-r from-[var(--primary)] to-[var(--secondary)] hover:from-[var(--primary)]/90 hover:to-[var(--secondary)]/90 px-8 py-4 rounded-xl font-semibold text-lg transition-all transform hover:scale-105 shadow-lg">${t('createRoom')}</button>
+
+            <div class="flex justify-center pt-2">
+              <button type="submit" class="btn-ember !px-10 !py-3.5 ${characters.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}">${t('createRoom')}</button>
             </div>
           </form>
         </div>
@@ -184,18 +1020,56 @@ export const pages = {
   },
 
   'join-room'() {
+    const characters = state.characters || [];
+    const activeCharId = state.selectedCharacterId || characters[0]?.id || null;
+
     return `
-      <div class="min-h-screen bg-[var(--background)] text-white p-6">
-        <div class="max-w-4xl mx-auto">
-          <button id="back" class="mb-8 flex items-center text-[var(--primary)] hover:text-[var(--primary)]/80">&larr; ${t('back')}</button>
-          <h2 class="text-4xl font-bold mb-8">${t('joinRoom')}</h2>
-          <div class="grid lg:grid-cols-2 gap-8">
-            <div class="bg-black/50 p-8 rounded-xl border border-gray-800">
-              <h3 class="text-2xl font-semibold mb-6">${t('enterRoomCode')}</h3>
-              <div class="space-y-4">
-                <input id="roomCode" type="text" placeholder="ABCD" maxlength="4" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-3 text-2xl text-center tracking-widest uppercase"/>
-                <button id="joinByCode" class="w-full bg-gradient-to-r from-[var(--primary)] to-[var(--secondary)] hover:from-[var(--primary)]/90 hover:to-[var(--secondary)]/90 py-3 rounded-lg font-semibold transition-all">${t('join')}</button>
+      <div class="min-h-screen relative bg-[#0b0d10] text-[#e2d9c8] py-8 px-4 sm:px-6 overflow-hidden page-enter">
+        <img src="/assets/art/menu_campfire.jpg" alt="" class="fixed inset-0 w-full h-full object-cover pixel-art opacity-40 vivid-art pointer-events-none" />
+        <div class="fixed inset-0 bg-gradient-to-b from-[#0b0d10]/70 via-[#0b0d10]/65 to-[#0b0d10]/95 pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-xl mx-auto">
+          <div class="flex items-center justify-between mb-6">
+            <button id="back" class="ds-nav-link inline-flex items-center gap-2">&larr; ${t('back')}</button>
+            <span class="font-display text-xs uppercase tracking-[0.24em] text-[#c88b3a]">${t('ch2Tag')}</span>
+          </div>
+
+          <div class="grimoire-card p-8 sm:p-10 space-y-6">
+            <div class="text-center">
+              <div class="w-12 h-12 mx-auto mb-4 flex items-center justify-center border border-[#c88b3a]/50 bg-[#0b0d10]/80 text-[#c88b3a]">
+                ${crestIcon('w-6 h-6')}
               </div>
+              <h2 class="font-display text-2xl sm:text-3xl text-[#f3ead8] uppercase tracking-widest">${t('joinRoom')}</h2>
+              <p class="font-lore italic text-lg text-[#a9a091] mt-1">${t('enterRoomCode')}</p>
+              <div class="ornament-divider mt-4"><span class="ornament-diamond"></span></div>
+            </div>
+
+            <div class="space-y-4">
+              <input
+                id="roomCode"
+                type="text"
+                placeholder="ABCD"
+                maxlength="4"
+                class="ds-input !py-4 text-3xl font-mono text-center tracking-[0.42em] uppercase"
+              />
+
+              ${
+                characters.length > 0
+                  ? `<div>
+                      <label class="block text-[11px] uppercase tracking-[0.14em] text-[#9c9484] mb-1.5">Герой для входа</label>
+                      <select id="joinHeroSelect" class="ds-select !py-2.5 !text-sm">
+                        ${characters
+                          .map(
+                            (c) =>
+                              `<option value="${escapeHtml(c.id)}" ${c.id === activeCharId ? 'selected' : ''}>${escapeHtml(c.name)} (${escapeHtml(getClassName(c.classId))})</option>`
+                          )
+                          .join('')}
+                      </select>
+                    </div>`
+                  : ''
+              }
+
+              <button type="button" id="joinByCode" class="btn-ember w-full !py-3.5">${t('join')}</button>
             </div>
           </div>
         </div>
@@ -205,10 +1079,22 @@ export const pages = {
   'saved-campaigns'() {
     const hasCampaigns = state.campaigns && state.campaigns.length > 0;
     return `
-      <div class="min-h-screen bg-[var(--background)] text-white p-6">
-        <div class="max-w-6xl mx-auto">
-          <button id="back" class="mb-8 flex items-center text-[var(--primary)] hover:text-[var(--primary)]/80">&larr; ${t('back')}</button>
-          <h2 class="text-4xl font-bold mb-8">${t('continue')}</h2>
+      <div class="min-h-screen relative bg-[#0b0d10] text-[#e2d9c8] py-8 px-4 sm:px-6 overflow-hidden page-enter">
+        <img src="/assets/art/menu_chronicles.jpg" alt="" class="fixed inset-0 w-full h-full object-cover pixel-art opacity-35 vivid-art pointer-events-none" />
+        <div class="fixed inset-0 bg-gradient-to-b from-[#0b0d10]/75 via-[#0b0d10]/72 to-[#0b0d10]/95 pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto">
+          <div class="flex items-center justify-between mb-6">
+            <button id="back" class="ds-nav-link inline-flex items-center gap-2">&larr; ${t('back')}</button>
+            <button id="toNewGameTop" class="btn-ember !py-2 !px-4 !text-xs">+ ${t('newGame')}</button>
+          </div>
+
+          <div class="text-center mb-10">
+            <p class="font-display text-xs uppercase tracking-[0.28em] text-[#c88b3a] mb-2">${t('ch3Tag')}</p>
+            <h2 class="font-display text-3xl sm:text-4xl text-[#f3ead8] uppercase tracking-[0.14em]">${t('continue')}</h2>
+            <div class="ornament-divider mt-4"><span class="ornament-diamond"></span></div>
+          </div>
+
           ${
             hasCampaigns
               ? `
@@ -216,26 +1102,35 @@ export const pages = {
               ${state.campaigns
                 .map(
                   (c) => `
-                <div class="bg-black/50 p-6 rounded-xl border border-gray-800 flex flex-col justify-between">
+                <div class="grimoire-card p-6 flex flex-col justify-between gap-5">
                   <div>
-                    <h3 class="text-xl font-bold text-[var(--primary)] truncate">${c.name}</h3>
-                    <p class="text-sm text-gray-400 mt-2">${t('tone')}: ${t(c.tone)}</p>
-                    <p class="text-sm text-gray-400">${t('difficulty')}: ${t(c.difficulty)}</p>
+                    <div class="font-display text-[10px] uppercase tracking-[0.2em] text-[#c88b3a] mb-1.5">Хроника</div>
+                    <h3 class="font-display text-xl text-[#f3ead8] tracking-wider truncate">${escapeHtml(c.name)}</h3>
+                    <div class="flex flex-wrap gap-2 mt-3">
+                      <span class="rpg-tag">${escapeHtml(t(c.tone))}</span>
+                      <span class="rpg-tag">${escapeHtml(t(c.difficulty))}</span>
+                    </div>
                   </div>
-                  <div class="flex gap-2 mt-4">
-                    <button data-action="select-campaign" data-id="${c.id}" class="flex-grow bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded-lg text-sm transition-colors">${t('continue')}</button>
-                    <button data-action="delete-campaign" data-id="${c.id}" class="bg-red-800 hover:bg-red-700 px-4 py-2 rounded-lg text-sm transition-colors">🗑️</button>
+                  <div class="flex items-center gap-2 pt-3 border-t border-[#c88b3a]/15">
+                    <button type="button" data-action="select-campaign" data-id="${escapeHtml(c.id)}" class="btn-ember flex-1 !py-2 !text-xs">${t('continue')}</button>
+                    <button type="button" data-action="delete-campaign" data-id="${escapeHtml(c.id)}" class="btn-iron !py-2 !px-3 !text-xs hover:!border-[#b53838] hover:!text-[#e07070]" title="Удалить">
+                      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+                    </button>
                   </div>
                 </div>`
                 )
                 .join('')}
             </div>`
               : `
-            <div class="text-center py-16">
-              <div class="text-6xl mb-4">📁</div>
-              <h3 class="text-2xl font-semibold mb-2">${t('noSavedCampaigns')}</h3>
-              <p class="text-gray-400 mb-6">${t('startNewGame')}</p>
-              <button id="toNewGame" class="bg-gradient-to-r from-[var(--primary)] to-[var(--secondary)] hover:from-[var(--primary)]/90 hover:to-[var(--secondary)]/90 px-8 py-3 rounded-lg font-semibold transition-all">${t('newGame')}</button>
+            <div class="grimoire-card max-w-xl mx-auto p-12 text-center space-y-4">
+              <div class="w-12 h-12 mx-auto flex items-center justify-center border border-[#c88b3a]/40 text-[#c88b3a]">
+                ${crestIcon('w-6 h-6')}
+              </div>
+              <h3 class="font-display text-2xl text-[#f3ead8] uppercase tracking-wider">${t('noSavedCampaigns')}</h3>
+              <p class="font-lore text-lg text-[#a9a091]">${t('startNewGame')}</p>
+              <div class="pt-2">
+                <button id="toNewGame" class="btn-ember">${t('newGame')}</button>
+              </div>
             </div>`
           }
         </div>
@@ -244,89 +1139,172 @@ export const pages = {
 
   lobby() {
     const room = state.currentRoom;
+    const camp = state.currentCampaign;
+    const activeHero =
+      (state.characters || []).find((c) => c.id === state.selectedCharacterId) ||
+      (state.characters || [])[0] ||
+      null;
+    const playersList = room?.players || [];
+    const lobbyMsgs = state.lobbyMessages || [];
+    const ready = Boolean(state.isLobbyReady);
+
     return `
-      <div class="min-h-screen bg-[var(--background)] text-white">
-        <div class="container mx-auto px-6 py-8">
-          <button id="back" class="mb-6 flex items-center text-[var(--primary)] hover:text-[var(--primary)]/80">&larr; ${t('back')}</button>
-          <div class="grid lg:grid-cols-3 gap-8">
-            <div class="lg:col-span-1">
-              <div class="bg-black/50 rounded-xl p-6 border border-gray-800">
-                <h3 class="text-2xl font-semibold mb-6">${t('players')} (${room?.players?.length || 0}/4)</h3>
-                <div class="space-y-4 mb-6">
-                  ${(room?.players || [])
-                    .map(
-                      (pCode) => `
-                    <div class="p-4 bg-gray-800/50 rounded-lg">
-                      <div class="flex items-center justify-between">
-                        <div class="flex items-center space-x-3">
-                          <div class="w-10 h-10 bg-gradient-to-br from-[var(--primary)] to-[var(--secondary)] rounded-full flex items-center justify-center text-sm font-bold">${pCode === state.user?.user_code ? state.user.username.charAt(0) : '?'}</div>
-                          <div>
-                            <p class="font-semibold">${pCode === state.user?.user_code ? t('you') : 'Player'}</p>
-                            <span class="text-xs text-purple-400">${pCode === room.host_user_code ? t('host') : ''}</span>
-                          </div>
-                        </div>
-                        <div class="w-3 h-3 rounded-full bg-green-400"></div>
-                      </div>
-                    </div>`
-                    )
-                    .join('')}
-                </div>
-                <button id="toggleReady" class="w-full py-3 rounded-lg font-semibold transition-all bg-gray-600 hover:bg-gray-700">${t('notReady')}</button>
+      <div class="min-h-screen relative bg-[#0b0d10] text-[#e2d9c8] py-8 px-4 sm:px-6 overflow-hidden page-enter">
+        <img src="/assets/art/menu_campfire.jpg" alt="" class="fixed inset-0 w-full h-full object-cover pixel-art opacity-35 vivid-art pointer-events-none" />
+        <div class="fixed inset-0 bg-gradient-to-b from-[#0b0d10]/75 via-[#0b0d10]/72 to-[#0b0d10]/95 pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto space-y-6">
+          <div class="flex items-center justify-between">
+            <button id="back" class="ds-nav-link inline-flex items-center gap-2">&larr; ${t('back')}</button>
+            <span class="font-display text-xs uppercase tracking-[0.24em] text-[#c88b3a]">${t('ch2Tag')}</span>
+          </div>
+
+          <!-- Шапка комнаты с кодом -->
+          <div class="grimoire-card p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-5">
+            <div>
+              <div class="font-display text-[11px] uppercase tracking-[0.22em] text-[#9cb3a6] mb-1">Лагерь перед походом</div>
+              <h2 class="font-display text-2xl sm:text-3xl text-[#f3ead8] tracking-wider">
+                ${escapeHtml(room?.name || camp?.name || t('campaignName'))}
+              </h2>
+              <div class="flex flex-wrap items-center gap-3 mt-2 text-xs text-[#a9a091]">
+                ${camp?.tone ? `<span class="rpg-tag">${escapeHtml(t(camp.tone))}</span>` : ''}
+                ${camp?.difficulty ? `<span class="rpg-tag">${escapeHtml(t(camp.difficulty))}</span>` : ''}
               </div>
             </div>
-            <div class="lg:col-span-2 space-y-8">
-              <div class="bg-black/50 rounded-xl p-8 border border-gray-800">
-                <div class="flex justify-between items-start mb-6">
-                  <div>
-                    <h2 class="text-3xl font-bold mb-2">${room?.name || t('campaignName')}</h2>
-                    <p class="text-gray-400">Код комнаты: <span class="font-mono bg-gray-800 px-2 py-1 rounded">${room?.room_code || '____'}</span></p>
-                  </div>
-                  <div class="text-right">
-                    <p class="text-sm text-gray-400">${t('host')}:</p>
-                    <p class="font-semibold">${room?.host_user_code || '____'}</p>
-                  </div>
+
+            <div class="flex items-center gap-3 bg-[#0d1015]/90 border border-[#c88b3a]/40 px-4 py-3">
+              <div>
+                <div class="text-[10px] font-display uppercase tracking-[0.2em] text-[#9c9484]">Код комнаты</div>
+                <div id="lobbyRoomCode" class="font-mono text-2xl tracking-[0.28em] text-[#ffcf7a] font-bold">
+                  ${escapeHtml(room?.room_code || '____')}
                 </div>
+              </div>
+              <button type="button" id="copyRoomCodeBtn" class="btn-iron !py-2 !px-3 !text-xs">Копировать</button>
+            </div>
+          </div>
+
+          <div class="grid lg:grid-cols-12 gap-6">
+            <!-- Левая колонка: Отряд у костра -->
+            <div class="lg:col-span-4 space-y-6">
+              <div class="grimoire-card p-6 space-y-5">
+                <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2">
+                  <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#c88b3a]">
+                    ${t('players')} (${playersList.length}/4)
+                  </h3>
+                  <span class="text-xs text-[#8b8579]">У костра</span>
+                </div>
+
+                <div class="space-y-3">
+                  ${playersList
+                    .map((pCode) => {
+                      const isMe = pCode === state.user?.user_code;
+                      const isHost = pCode === room?.host_user_code;
+                      const displayName = isMe
+                        ? activeHero?.name || state.user?.username || t('you')
+                        : 'Спутник';
+                      const subLabel = isMe && activeHero
+                        ? `${getClassName(activeHero.classId)} • ${getRaceName(activeHero.race)}`
+                        : isMe
+                          ? state.user?.username || ''
+                          : 'Ожидает у костра';
+                      const avatar = isMe && activeHero?.avatarUrl
+                        ? `<img src="${escapeHtml(activeHero.avatarUrl)}" alt="" class="w-11 h-11 rounded-full object-cover border border-[#c88b3a]/60 shrink-0" />`
+                        : `<div class="w-11 h-11 rounded-full border border-[#c88b3a]/50 bg-[#151820] flex items-center justify-center font-display text-base text-[#f3ead8] shrink-0">${escapeHtml(displayName.charAt(0).toUpperCase())}</div>`;
+
+                      return `
+                        <div class="p-3.5 bg-[#0e1014]/90 border ${isMe && ready ? 'border-[#c88b3a]' : 'border-[#c88b3a]/20'} flex items-center justify-between gap-3">
+                          <div class="flex items-center gap-3 min-w-0">
+                            ${avatar}
+                            <div class="min-w-0">
+                              <div class="font-display text-sm text-[#f3ead8] truncate flex items-center gap-2">
+                                <span>${escapeHtml(displayName)}</span>
+                                ${isHost ? `<span class="text-[10px] px-1.5 py-0.5 bg-[#c88b3a]/20 border border-[#c88b3a]/40 text-[#ffcf7a]">${t('host')}</span>` : ''}
+                              </div>
+                              <div class="text-xs text-[#9cb3a6] truncate">${escapeHtml(subLabel)}</div>
+                            </div>
+                          </div>
+                          <span class="w-2.5 h-2.5 rounded-full shrink-0 ${isMe ? (ready ? 'bg-[#7dd387] shadow-[0_0_8px_#7dd387]' : 'bg-[#6b655c]') : 'bg-[#7dd387]'}"></span>
+                        </div>`;
+                    })
+                    .join('')}
+                </div>
+
+                <button type="button" id="toggleReady" class="${ready ? 'btn-ember' : 'btn-iron'} w-full">
+                  ${ready ? `${t('ready')} ✓` : t('notReady')}
+                </button>
+              </div>
+            </div>
+
+            <!-- Правая колонка: Настройки похода + Чат лобби -->
+            <div class="lg:col-span-8 space-y-6">
+              <div class="grimoire-card p-6 space-y-5">
                 <div class="grid md:grid-cols-2 gap-6">
-                  <div>
-                    <h3 class="text-lg font-semibold mb-3">${t('campaignSettings')}</h3>
-                    <div class="space-y-3">
-                      <div>
-                        <label class="block text-sm text-gray-400 mb-1">${t('tone')}</label>
-                        <select id="tone" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2">
-                          <option>${t('classicDnD')}</option>
-                          <option>${t('epic')}</option>
-                          <option>${t('dark')}</option>
-                          <option>${t('humorous')}</option>
-                          <option>${t('rulesFirst')}</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label class="block text-sm text-gray-400 mb-1">${t('difficulty')}</label>
-                        <select id="difficulty" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2">
-                          <option>${t('easy')}</option>
-                          <option selected>${t('medium')}</option>
-                          <option>${t('hard')}</option>
-                        </select>
-                      </div>
+                  <!-- Сводка кампании и героя -->
+                  <div class="space-y-4">
+                    <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#9cb3a6] border-b border-[#c88b3a]/20 pb-2">
+                      ${t('campaignSettings')}
+                    </h3>
+
+                    <div>
+                      <label class="block text-xs uppercase tracking-[0.12em] text-[#9c9484] mb-1.5">${t('tone')}</label>
+                      <select id="lobbyTone" class="ds-select !py-2 !text-sm">
+                        <option value="dark_fantasy" ${camp?.tone === 'dark_fantasy' ? 'selected' : ''}>${t('dark')}</option>
+                        <option value="epic_fantasy" ${camp?.tone === 'epic_fantasy' ? 'selected' : ''}>${t('epic')}</option>
+                        <option value="humorous" ${camp?.tone === 'humorous' ? 'selected' : ''}>${t('humorous')}</option>
+                      </select>
                     </div>
+
+                    <div>
+                      <label class="block text-xs uppercase tracking-[0.12em] text-[#9c9484] mb-1.5">${t('difficulty')}</label>
+                      <select id="lobbyDifficulty" class="ds-select !py-2 !text-sm">
+                        <option value="easy" ${camp?.difficulty === 'easy' ? 'selected' : ''}>${t('easy')}</option>
+                        <option value="medium" ${!camp?.difficulty || camp?.difficulty === 'medium' ? 'selected' : ''}>${t('medium')}</option>
+                        <option value="hard" ${camp?.difficulty === 'hard' ? 'selected' : ''}>${t('hard')}</option>
+                      </select>
+                    </div>
+
+                    ${
+                      activeHero
+                        ? `<div class="p-3.5 bg-[#0e1014]/90 border border-[#c88b3a]/20">
+                            <div class="text-[10px] font-display uppercase tracking-[0.18em] text-[#c88b3a] mb-1">Твой герой</div>
+                            <div class="font-display text-sm text-[#f3ead8]">${escapeHtml(activeHero.name)}</div>
+                            <div class="text-xs text-[#9cb3a6]">${escapeHtml(getClassName(activeHero.classId))} &bull; HP ${computeMaxHp(activeHero.classId, activeHero.stats?.constitution)}</div>
+                          </div>`
+                        : ''
+                    }
                   </div>
-                  <div>
-                    <h3 class="text-lg font-semibold mb-3">${t('chat')}</h3>
-                    <div class="bg-gray-800/50 rounded-lg h-48 p-4 mb-3 overflow-y-auto">
-                      <div class="space-y-2 text-sm">
-                        <div class="text-[var(--primary)]">${t('system')}: ${t('youJoined')}</div>
-                      </div>
+
+                  <!-- Чат у костра -->
+                  <div class="flex flex-col">
+                    <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#9cb3a6] border-b border-[#c88b3a]/20 pb-2 mb-4">
+                      ${t('chat')}
+                    </h3>
+                    <div id="lobbyChatBox" class="bg-[#0b0d10]/90 border border-[#c88b3a]/15 h-52 p-3.5 mb-3 overflow-y-auto space-y-2.5 text-sm">
+                      <div class="text-[#c88b3a] italic text-xs">${t('system')}: ${t('youJoined')}</div>
+                      ${lobbyMsgs
+                        .map(
+                          (m) => `
+                        <div>
+                          <span class="font-display text-xs text-[#9cb3a6]">${escapeHtml(m.sender)}:</span>
+                          <span class="text-[#e2d9c8] ml-1">${escapeHtml(m.text)}</span>
+                          <span class="text-[10px] text-[#6d675e] ml-1.5">${escapeHtml(m.timestamp)}</span>
+                        </div>`
+                        )
+                        .join('')}
                     </div>
-                    <div class="flex gap-2">
-                      <input id="lobbyMsg" class="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm" placeholder="${t('message')}">
-                      <button id="lobbySend" class="bg-[var(--primary)] hover:bg-[var(--primary)]/90 px-4 py-2 rounded-lg text-sm font-semibold transition-colors">&crarr;</button>
-                    </div>
+                    <form id="lobbyChatForm" class="flex gap-2">
+                      <input id="lobbyMsg" type="text" class="ds-input !py-2 !text-sm" placeholder="${t('message')}" />
+                      <button type="submit" id="lobbySend" class="btn-ember !py-2 !px-4 !text-xs">&crarr;</button>
+                    </form>
                   </div>
                 </div>
               </div>
-              <div class="flex justify-end space-x-4">
-                <button id="leave" class="px-6 py-3 border border-gray-700 rounded-lg hover:bg-gray-800 transition-colors">${t('logout')}</button>
-                <button id="startGame" class="px-8 py-3 bg-gradient-to-r from-[var(--primary)] to-[var(--secondary)] hover:from-[var(--primary)]/90 hover:to-[var(--secondary)]/90 rounded-lg font-semibold transition-all opacity-50 cursor-not-allowed">${t('startGame')}</button>
+
+              <div class="flex flex-wrap items-center justify-end gap-4">
+                <button type="button" id="leave" class="btn-iron">Покинуть комнату</button>
+                <button type="button" id="startGame" class="btn-ember ${ready ? '' : 'opacity-45 cursor-not-allowed'}" ${ready ? '' : 'disabled'}>
+                  ${t('startGame')}
+                </button>
               </div>
             </div>
           </div>
@@ -335,165 +1313,283 @@ export const pages = {
   },
 
   game() {
-    return `
-      <div class="min-h-screen bg-[var(--background)] text-white relative">
-        <div class="container mx-auto px-6 py-4">
-          <div class="flex justify-between items-center mb-6">
-            <div class="flex items-center space-x-4">
-              <button id="backToLobby" class="text-[var(--primary)] hover:text-[var(--primary)]/80">&larr; ${t('back')}</button>
-              <h1 class="text-2xl font-bold">${state.currentRoom?.name || t('campaignName')}</h1>
-            </div>
-            <div class="flex items-center space-x-4">
-              <button id="toggleMute" class="w-10 h-10 rounded-full flex items-center justify-center bg-gray-800 hover:bg-gray-700 transition-colors" title="${state.isMuted ? t('unmute') : t('mute')}">${state.isMuted ? '🔇' : '🔊'}</button>
-              <button id="toggleMic" class="w-10 h-10 rounded-full flex items-center justify-center ${state.isMicrophoneActive ? 'bg-red-600' : 'bg-gray-800 hover:bg-gray-700'} transition-colors" title="${state.isMicrophoneActive ? t('microphoneOn') : t('microphoneOff')}">🎤</button>
-              <button id="openSettings" class="w-10 h-10 rounded-full flex items-center justify-center bg-gray-800 hover:bg-gray-700 transition-colors" title="${t('settings')}">⚙️</button>
-              <button id="saveCheckpointBtn" class="bg-green-600 hover:bg-green-700 px-4 py-2 rounded-lg font-semibold text-sm transition-colors">${t('saveCheckpoint')}</button>
+    const camp = state.currentCampaign;
+    const room = state.currentRoom;
+    const activeHero =
+      (state.characters || []).find((c) => c.id === state.selectedCharacterId) ||
+      (state.characters || [])[0] ||
+      null;
+    const maxHp = activeHero ? computeMaxHp(activeHero.classId, activeHero.stats?.constitution) : 20;
+    const curHp = state.heroCurrentHp !== null ? Math.max(0, Math.min(maxHp, state.heroCurrentHp)) : maxHp;
+    const hpPct = Math.round((curHp / maxHp) * 100);
+
+    const gameIcon = (name) => {
+      const icons = {
+        attack: '<path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6"/><path d="M16 16l4 4"/><path d="M19 21l2-2"/>',
+        explore: '<circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>',
+        negotiate: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+        item: '<path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/>',
+        soundOn: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>',
+        soundOff: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>',
+        gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51.31.13.66.16 1 .16H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+      };
+      return `<svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${icons[name] || ''}</svg>`;
+    };
+
+    const heroCard = activeHero
+      ? `
+        <div class="grimoire-card p-4 space-y-4">
+          <div class="flex items-center gap-3 min-w-0">
+            ${
+              activeHero.avatarUrl
+                ? `<img src="${escapeHtml(activeHero.avatarUrl)}" alt="" class="w-12 h-12 rounded-full object-cover border border-[#c88b3a]/60 shrink-0" />`
+                : `<div class="w-12 h-12 rounded-full border border-[#c88b3a]/60 bg-[#14171d] flex items-center justify-center font-display text-lg text-[#f3ead8] shrink-0">${escapeHtml(activeHero.name.charAt(0).toUpperCase())}</div>`
+            }
+            <div class="min-w-0 flex-1">
+              <div class="font-display text-sm text-[#f3ead8] truncate">${escapeHtml(activeHero.name)}</div>
+              <div class="text-[11px] text-[#9cb3a6] truncate">${escapeHtml(getClassName(activeHero.classId))} &bull; ${escapeHtml(getRaceName(activeHero.race))}</div>
             </div>
           </div>
 
-          <div class="grid lg:grid-cols-4 gap-6">
-            <div class="lg:col-span-1 space-y-6">
-              ${renderPlayers()}
-              ${renderInitiative()}
+          <div>
+            <div class="flex items-center justify-between text-xs mb-1.5">
+              <span class="uppercase tracking-widest text-[10px] text-[#b4ab9c]">Здоровье</span>
+              <span id="heroHpText" class="font-mono text-xs text-[#f3ead8]">${curHp} / ${maxHp} HP</span>
             </div>
-
-            <div class="lg:col-span-2 space-y-6">
-              <div class="bg-black/50 rounded-xl overflow-hidden border border-gray-800">
-                <div class="p-6 h-[60vh] overflow-y-auto" id="sceneBox">
-                  ${
-                    state.sceneHistory.length === 0
-                      ? `<div class="text-center py-12 text-gray-500">${t('sceneDescription')}</div>`
-                      : state.sceneHistory
-                          .map(
-                            (scene) => `
-                        <div class="mb-6 ${scene.role === 'assistant' ? 'text-[var(--primary)]' : 'text-white'}">
-                          <p class="text-lg leading-relaxed mb-4">${scene.content}</p>
-                          ${scene.image ? `<img src="${scene.image}" alt="Сцена" class="w-full h-80 object-cover rounded-lg mb-4">` : ''}
-                        </div>`
-                          )
-                          .join('')
-                  }
-                  ${
-                    state.isRolling
-                      ? `
-                    <div class="flex items-center space-x-2 text-[var(--primary)]">
-                      <div class="w-2 h-2 bg-[var(--primary)] rounded-full animate-bounce"></div>
-                      <div class="w-2 h-2 bg-[var(--primary)] rounded-full animate-bounce" style="animation-delay:.1s"></div>
-                      <div class="w-2 h-2 bg-[var(--primary)] rounded-full animate-bounce" style="animation-delay:.2s"></div>
-                      <span class="text-sm">${t('aiGenerating')}</span>
-                    </div>`
-                      : ''
-                  }
-                </div>
-              </div>
-
-              <div class="bg-black/50 rounded-xl p-6 border border-gray-800">
-                <div class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
-                  ${[
-                    { label: t('attack'), icon: '⚔️' },
-                    { label: t('explore'), icon: '🔍' },
-                    { label: t('negotiate'), icon: '💬' },
-                    { label: t('useItem'), icon: '🎒' },
-                    { label: t('rollCube'), icon: '🎲' },
-                  ]
-                    .map(
-                      (a) =>
-                        `<button data-quick="${a.label}" class="p-3 rounded-lg font-semibold text-sm transition-all hover:scale-105 bg-gray-800 hover:bg-gray-700"><div class="text-lg mb-1">${a.icon}</div><div>${a.label}</div></button>`
-                    )
-                    .join('')}
-                </div>
-                <div class="flex items-center space-x-2">
-                  <input id="gameInput" type="text" placeholder="${t('enterAction')}" class="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-4 py-3">
-                  <button id="gameSend" class="bg-gradient-to-r from-[var(--primary)] to-[var(--secondary)] hover:from-[var(--primary)]/90 hover:to-[var(--secondary)]/90 px-6 py-3 rounded-lg font-semibold transition-all">${t('send')}</button>
-                </div>
-              </div>
+            <div class="h-2 bg-white/10 border border-[#c88b3a]/20 overflow-hidden">
+              <div id="heroHpBar" class="h-full bg-gradient-to-r from-[#7a2828] via-[#a3382c] to-[#c88b3a] transition-all duration-300" style="width:${hpPct}%"></div>
             </div>
+          </div>
 
-            <div class="lg:col-span-1 space-y-6">
-              <div class="bg-black/50 rounded-xl border border-gray-800">
-                <div class="p-4 border-b border-gray-800"><h3 class="text-xl font-semibold">${t('chat')}</h3></div>
-                <div id="chatBox" class="p-4 h-96 overflow-y-auto">
-                  <div class="space-y-3 text-sm">
-                    ${state.chatMessages
+          <div class="grid grid-cols-3 gap-1.5 text-center">
+            ${STAT_META.map(
+              (st) => `
+              <div class="py-1.5 px-1 bg-[#0e1014] border border-[#c88b3a]/15 min-w-0">
+                <div class="text-[9px] uppercase tracking-wider text-[#8b8579] truncate">${st.label.slice(0, 3)}</div>
+                <div class="font-mono text-xs text-[#e2d9c8]">${activeHero.stats?.[st.key] ?? 10}</div>
+              </div>`
+            ).join('')}
+          </div>
+
+          <div>
+            <div class="text-[10px] font-display uppercase tracking-[0.18em] text-[#c88b3a] mb-1.5">Инвентарь</div>
+            <ul class="space-y-1 text-xs text-[#cfc7b8] max-h-28 overflow-y-auto">
+              ${
+                (activeHero.inventory || []).length > 0
+                  ? activeHero.inventory
                       .map(
-                        (msg) => `
-                      <div class="${msg.sender === 'system' ? 'text-[var(--primary)] italic' : ''}">
-                        ${msg.sender !== 'system' ? `<div class="font-semibold text-[var(--primary)]">${msg.sender}</div>` : ''}
-                        <div>${msg.text}</div>
-                        <div class="text-xs text-gray-500">${msg.timestamp}</div>
-                      </div>`
+                        (item) =>
+                          `<li class="truncate"><span class="${item.equipped ? 'text-[#c88b3a]' : 'text-[#7c8c84]'} mr-1.5">${item.equipped ? '◆' : '◇'}</span>${escapeHtml(item.name)}</li>`
                       )
-                      .join('')}
-                  </div>
-                </div>
-                <div class="p-4 border-t border-gray-800">
-                  <div class="flex gap-2">
-                    <input id="chatInput" type="text" placeholder="${t('message')}" class="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm">
-                    <button id="chatSend" class="bg-[var(--primary)] hover:bg-[var(--primary)]/90 px-3 py-2 rounded-lg text-sm font-semibold transition-colors">&crarr;</button>
-                  </div>
-                </div>
-              </div>
-              <div class="bg-black/50 rounded-xl p-6 border border-gray-800">
-                <h3 class="text-xl font-semibold mb-4">${t('journal')}</h3>
-                <div class="space-y-3 text-sm text-gray-300">
-                  <div class="p-3 bg-gray-800/50 rounded-lg">
-                    <div class="font-semibold text-[var(--primary)]">${t('campaignStart')}</div>
-                    <div class="text-xs text-gray-500">15:23</div>
-                  </div>
-                </div>
-              </div>
+                      .join('')
+                  : `<li class="italic text-[#7f786d]">Пусто</li>`
+              }
+            </ul>
+          </div>
+        </div>`
+      : '';
+
+    return `
+      <div class="min-h-screen bg-[#0b0d10] text-[#e2d9c8] relative">
+        <!-- Верхняя полоса игры -->
+        <header class="ds-navbar sticky top-0 z-30">
+          <div class="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+            <div class="flex items-center gap-4 min-w-0">
+              <button id="backToLobby" class="ds-nav-link shrink-0">&larr; Лобби</button>
+              <div class="h-4 w-px bg-[#c88b3a]/25 hidden sm:block"></div>
+              <h1 class="font-display text-base sm:text-lg text-[#f3ead8] tracking-wider truncate">
+                ${escapeHtml(room?.name || camp?.name || t('campaignName'))}
+              </h1>
+            </div>
+
+            <div class="flex items-center gap-2 sm:gap-3 shrink-0">
+              <button type="button" id="gameBonfireSound" class="btn-iron !py-2 !px-2.5" title="${state.ambienceEnabled ? t('bonfireOn') : t('bonfireOff')}">
+                ${gameIcon(state.ambienceEnabled ? 'soundOn' : 'soundOff')}
+              </button>
+              <button type="button" id="openSettings" class="btn-iron !py-2 !px-2.5" title="${t('settings')}">
+                ${gameIcon('gear')}
+              </button>
+              <button type="button" id="saveCheckpointBtn" class="btn-ember !py-2 !px-3.5 !text-[11px]">${t('saveCheckpoint')}</button>
             </div>
           </div>
-        </div>
+        </header>
+
+        <!-- 3-колоночный игровой экран -->
+        <main class="max-w-[1440px] mx-auto px-4 sm:px-6 py-5 grid lg:grid-cols-12 gap-5 items-start">
+          <!-- Левая колонка: Герой, Отряд, Инициатива -->
+          <aside class="lg:col-span-3 space-y-5 order-2 lg:order-1 min-w-0">
+            ${heroCard}
+            ${renderPlayers()}
+            ${renderInitiative()}
+          </aside>
+
+          <!-- Центр: Иллюстрация сцены, Повествование, Действия -->
+          <section class="lg:col-span-6 space-y-5 order-1 lg:order-2 min-w-0">
+            ${renderSceneImageCard()}
+
+            <div class="grimoire-card overflow-hidden">
+              <div class="px-5 py-3 border-b border-[#c88b3a]/20 flex items-center justify-between gap-2">
+                <span class="font-display text-xs uppercase tracking-[0.2em] text-[#c88b3a]">Хроника сцены</span>
+                ${camp?.tone ? `<span class="text-[11px] text-[#8b8579] truncate">${escapeHtml(t(camp.tone))}</span>` : ''}
+              </div>
+              <div id="sceneBox" class="p-5 h-[44vh] min-h-[280px] overflow-y-auto">
+                ${renderSceneHistoryMarkup()}
+              </div>
+            </div>
+
+            <!-- Панель действий -->
+            <div class="grimoire-card p-4 space-y-3">
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                ${[
+                  { label: t('attack'), icon: 'attack' },
+                  { label: t('explore'), icon: 'explore' },
+                  { label: t('negotiate'), icon: 'negotiate' },
+                  { label: t('useItem'), icon: 'item' },
+                ]
+                  .map(
+                    (a) =>
+                      `<button type="button" data-quick="${escapeHtml(a.label)}" class="btn-iron !py-2.5 !px-3 !text-[11px] !tracking-[0.1em] min-w-0">
+                        <span class="text-[#c88b3a]">${gameIcon(a.icon)}</span>
+                        <span class="truncate">${escapeHtml(a.label)}</span>
+                      </button>`
+                  )
+                  .join('')}
+              </div>
+
+              <div class="flex gap-2">
+                <input id="gameInput" type="text" placeholder="${t('enterAction')}" class="ds-input min-w-0" />
+                <button type="button" id="gameSend" class="btn-ember !px-6 shrink-0">${t('send')}</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Правая колонка: Проверки Мастера, Чат отряда, Журнал -->
+          <aside class="lg:col-span-3 space-y-5 order-3 min-w-0">
+            <!-- Блок проверок Мастера (без ручного выбора куба игроком) -->
+            <div class="grimoire-card p-4 space-y-3">
+              <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2">
+                <h3 class="font-display text-xs uppercase tracking-[0.2em] text-[#c88b3a]">Проверка судьбы</h3>
+                <span class="text-[10px] text-[#8b8579] uppercase tracking-wider">Мастер</span>
+              </div>
+              <div id="diceResultHost">${renderDiceResultMarkup()}</div>
+            </div>
+
+            <!-- Чат отряда -->
+            <div class="grimoire-card overflow-hidden">
+              <div class="px-4 py-2.5 border-b border-[#c88b3a]/20">
+                <h3 class="font-display text-xs uppercase tracking-[0.2em] text-[#9cb3a6]">${t('chat')}</h3>
+              </div>
+              <div id="chatBox" class="p-4 h-56 overflow-y-auto space-y-2.5 text-xs">
+                ${renderChatMessagesMarkup()}
+              </div>
+              <div class="p-3 border-t border-[#c88b3a]/15 flex gap-2">
+                <input id="chatInput" type="text" placeholder="${t('message')}" class="ds-input !py-1.5 !text-xs min-w-0" />
+                <button type="button" id="chatSend" class="btn-ember !py-1.5 !px-3 !text-xs shrink-0">&crarr;</button>
+              </div>
+            </div>
+
+            <!-- Журнал событий -->
+            <div class="grimoire-card p-4 space-y-3">
+              <h3 class="font-display text-xs uppercase tracking-[0.2em] text-[#9cb3a6] border-b border-[#c88b3a]/20 pb-2">${t('journal')}</h3>
+              <div id="journalBox" class="space-y-2 max-h-40 overflow-y-auto">
+                ${renderJournalMarkup()}
+              </div>
+            </div>
+          </aside>
+        </main>
         <div id="modals"></div>
       </div>`;
   },
 
   settings() {
-    const presets = themePresets();
+    const activeSceneObj = HERO_SCENES.find((s) => s.id === state.heroScene) || HERO_SCENES[0];
     return `
-      <div class="min-h-screen bg-[var(--background)] text-white p-6">
-        <div class="max-w-4xl mx-auto">
-          <button id="back" class="mb-8 flex items-center text-[var(--primary)] hover:text-[var(--primary)]/80">&larr; ${t('back')}</button>
-          <h2 class="text-4xl font-bold mb-8">${t('settings')}</h2>
-          <div class="grid md:grid-cols-2 gap-8">
-            <div class="space-y-6">
-              <div class="bg-black/50 p-6 rounded-xl border border-gray-800">
-                <h3 class="text-2xl font-semibold mb-4">${t('themeSettings')}</h3>
-                <div class="space-y-4">
-                  ${presets
-                    .map(
-                      (p, i) => `
-                    <div class="p-4 rounded-lg border cursor-pointer transition-all border-gray-700 hover:border-gray-500" data-preset="${i}">
-                      <div class="font-semibold">${p.name}</div>
-                      <div class="h-2 rounded mt-2" style="background:linear-gradient(to right, ${p.primary}, ${p.secondary})"></div>
-                    </div>`
-                    )
-                    .join('')}
-                </div>
-                <div class="mt-6 p-4 bg-gray-800/50 rounded-lg">
-                  <h4 class="font-semibold mb-3">${t('customTheme')}</h4>
-                  <div class="grid grid-cols-3 gap-4">
-                    <div><label class="block text-sm mb-1">${t('primary')}</label><input id="cPrimary" type="color" value="${state.customTheme.primary}" class="w-full h-10 cursor-pointer"></div>
-                    <div><label class="block text-sm mb-1">${t('secondary')}</label><input id="cSecondary" type="color" value="${state.customTheme.secondary}" class="w-full h-10 cursor-pointer"></div>
-                    <div><label class="block text-sm mb-1">${t('background')}</label><input id="cBackground" type="color" value="${state.customTheme.background}" class="w-full h-10 cursor-pointer"></div>
-                  </div>
-                </div>
+      <div class="min-h-screen relative bg-[#0b0d10] text-[#e2d9c8] py-8 px-4 sm:px-6 overflow-hidden page-enter">
+        <img id="settingsBgImg" src="${activeSceneObj.img}" alt="" class="fixed inset-0 w-full h-full object-cover pixel-art opacity-25 vivid-art pointer-events-none" />
+        <div class="fixed inset-0 bg-gradient-to-b from-[#0b0d10]/80 via-[#0b0d10]/78 to-[#0b0d10]/95 pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-5xl mx-auto space-y-6">
+          <div class="flex items-center justify-between">
+            <button id="back" class="ds-nav-link inline-flex items-center gap-2">&larr; ${t('back')}</button>
+            <h2 class="font-display text-2xl sm:text-3xl uppercase tracking-[0.16em] text-[#f3ead8]">${t('settings')}</h2>
+          </div>
+
+          <!-- Выбор фона костра (2 сцены) -->
+          <div class="grimoire-card p-6 sm:p-8 space-y-5">
+            <div class="border-b border-[#c88b3a]/20 pb-3">
+              <h3 class="font-display text-lg uppercase tracking-[0.16em] text-[#c88b3a]">${t('themeSettings')}</h3>
+            </div>
+
+            <div class="grid md:grid-cols-2 gap-6">
+              ${HERO_SCENES.map((scene) => {
+                const isSelected = state.heroScene === scene.id;
+                return `
+                  <button type="button" data-hero-scene="${scene.id}" class="text-left hero-roster-card ${isSelected ? 'hero-roster-card--active' : ''} overflow-hidden group">
+                    <div class="relative aspect-[16/9] overflow-hidden border-b border-[#c88b3a]/20">
+                      <img src="${scene.img}" alt="${t(scene.nameKey)}" class="w-full h-full object-cover pixel-art vivid-art transition-transform duration-500 group-hover:scale-105" />
+                      ${
+                        isSelected
+                          ? `<span class="absolute top-3 right-3 px-2.5 py-1 text-[10px] font-display uppercase tracking-[0.16em] bg-[#0b0d10]/90 border border-[#c88b3a] text-[#ffcf7a]">${t('activeScene')}</span>`
+                          : ''
+                      }
+                    </div>
+                    <div class="p-4">
+                      <div class="font-display text-base uppercase tracking-wider text-[#f3ead8]">${t(scene.nameKey)}</div>
+                      <p class="font-lore text-base text-[#a9a091] mt-1">${t(scene.descKey)}</p>
+                    </div>
+                  </button>`;
+              }).join('')}
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-6">
+            <!-- Язык -->
+            <div class="grimoire-card p-6 sm:p-7 space-y-4">
+              <h3 class="font-display text-lg uppercase tracking-[0.16em] text-[#c88b3a] border-b border-[#c88b3a]/20 pb-3">
+                ${t('languageSettings')}
+              </h3>
+              <div class="space-y-3">
+                <label class="flex items-center justify-between p-3.5 bg-[#0e1014]/90 border ${state.language === 'ru' ? 'border-[#c88b3a]' : 'border-[#c88b3a]/15'} cursor-pointer">
+                  <span class="font-display text-sm tracking-wider uppercase">Русский</span>
+                  <input type="radio" name="language" value="ru" class="accent-[#c88b3a] w-4 h-4" ${state.language === 'ru' ? 'checked' : ''} />
+                </label>
+                <label class="flex items-center justify-between p-3.5 bg-[#0e1014]/90 border ${state.language === 'en' ? 'border-[#c88b3a]' : 'border-[#c88b3a]/15'} cursor-pointer">
+                  <span class="font-display text-sm tracking-wider uppercase">English</span>
+                  <input type="radio" name="language" value="en" class="accent-[#c88b3a] w-4 h-4" ${state.language === 'en' ? 'checked' : ''} />
+                </label>
               </div>
             </div>
-            <div class="space-y-6">
-              <div class="bg-black/50 p-6 rounded-xl border border-gray-800">
-                <h3 class="text-2xl font-semibold mb-4">${t('languageSettings')}</h3>
-                <div class="space-y-3">
-                  <label class="flex items-center p-3 bg-gray-800/50 rounded-lg"><input type="radio" name="language" value="ru" class="mr-3 w-5 h-5" ${state.language === 'ru' ? 'checked' : ''}><span class="text-lg">Русский</span></label>
-                  <label class="flex items-center p-3 bg-gray-800/50 rounded-lg"><input type="radio" name="language" value="en" class="mr-3 w-5 h-5" ${state.language === 'en' ? 'checked' : ''}><span class="text-lg">English</span></label>
+
+            <!-- Звук (Web Audio костёр + эффекты) -->
+            <div class="grimoire-card p-6 sm:p-7 space-y-5">
+              <h3 class="font-display text-lg uppercase tracking-[0.16em] text-[#c88b3a] border-b border-[#c88b3a]/20 pb-3">
+                ${t('sound')}
+              </h3>
+
+              <div class="space-y-4">
+                <div>
+                  <div class="flex justify-between text-xs uppercase tracking-[0.12em] text-[#cfc7b8] mb-2">
+                    <span>${t('mainVolume')}</span>
+                    <span id="ambVolLabel" class="font-mono text-[#c88b3a]">${state.ambienceVolume}%</span>
+                  </div>
+                  <input id="ambVolSlider" type="range" min="0" max="100" value="${state.ambienceVolume}" class="w-full accent-[#c88b3a] cursor-pointer" />
                 </div>
-              </div>
-              <div class="bg-black/50 p-6 rounded-xl border border-gray-800">
-                <h3 class="text-2xl font-semibold mb-4">${t('sound')}</h3>
-                <div class="space-y-4">
-                  <div class="flex justify-between items-center"><span>${t('mainVolume')}</span><input type="range" class="w-40" min="0" max="100"></div>
-                  <div class="flex justify-between items-center"><span>${t('effectsVolume')}</span><input type="range" class="w-40" min="0" max="100"></div>
+
+                <div>
+                  <div class="flex justify-between text-xs uppercase tracking-[0.12em] text-[#cfc7b8] mb-2">
+                    <span>${t('effectsVolume')}</span>
+                    <span id="sfxVolLabel" class="font-mono text-[#c88b3a]">${state.sfxVolume}%</span>
+                  </div>
+                  <input id="sfxVolSlider" type="range" min="0" max="100" value="${state.sfxVolume}" class="w-full accent-[#c88b3a] cursor-pointer" />
+                </div>
+
+                <div class="flex flex-wrap gap-3 pt-2">
+                  <button type="button" id="toggleBonfireAudio" class="btn-ember !py-2 !px-4 !text-xs flex-1">
+                    ${state.ambienceEnabled ? t('bonfireOn') : t('bonfireOff')}
+                  </button>
+                  <button type="button" id="testSfxBtn" class="btn-iron !py-2 !px-4 !text-xs">
+                    ${t('testSfx')}
+                  </button>
                 </div>
               </div>
             </div>
@@ -503,38 +1599,226 @@ export const pages = {
   },
 
   profile() {
-    const avatarDisplay = state.user?.avatar_url
-      ? `<img src="${state.user.avatar_url}" alt="Avatar" class="w-32 h-32 rounded-full object-cover mx-auto mb-4">`
-      : `<div class="w-32 h-32 bg-gradient-to-br from-[var(--primary)] to-[var(--secondary)] rounded-full mx-auto mb-4 flex items-center justify-center text-4xl">${state.user?.username?.charAt(0) || '🎭'}</div>`;
+    const username = state.user?.username || 'Странник';
+    const campaignsCount = (state.campaigns || []).length;
+    const characters = state.characters || [];
+    const activeChar =
+      characters.find((c) => c.id === state.selectedCharacterId) || characters[0] || null;
+
+    const userAvatar = state.user?.avatar_url
+      ? `<img src="${escapeHtml(state.user.avatar_url)}" alt="Avatar" class="w-20 h-20 rounded-full object-cover border-2 border-[#c88b3a]/60 shrink-0">`
+      : `<div class="w-20 h-20 rounded-full border-2 border-[#c88b3a]/60 bg-gradient-to-b from-[#231d17] to-[#0f1115] flex items-center justify-center font-display text-3xl text-[#e2d9c8] shrink-0">${escapeHtml(username.charAt(0).toUpperCase())}</div>`;
 
     return `
-      <div class="min-h-screen bg-[var(--background)] text-white p-6">
-        <div class="max-w-4xl mx-auto">
-          <button id="back" class="mb-8 flex items-center text-[var(--primary)] hover:text-[var(--primary)]/80">&larr; ${t('back')}</button>
-          <div class="grid lg:grid-cols-3 gap-8">
-            <div class="lg:col-span-1">
-              <div class="bg-black/50 rounded-xl p-6 border border-gray-800 text-center">
-                ${avatarDisplay}
-                <h2 class="text-2xl font-bold mb-2">${state.user?.username || 'Игрок'}</h2>
-                <p class="text-gray-400 mb-6">${t('activeMember')}</p>
-                <div class="space-y-3">
-                  <button id="changeAvatarBtn" class="w-full bg-gray-800 hover:bg-gray-700 py-2 rounded-lg transition-colors">${t('changeAvatar')}</button>
-                  <button id="changeUsernameBtn" class="w-full bg-gray-800 hover:bg-gray-700 py-2 rounded-lg transition-colors">${t('changeUsername')}</button>
-                </div>
+      <div class="min-h-screen relative bg-[#0b0d10] text-[#e2d9c8] py-8 px-4 sm:px-6 overflow-hidden page-enter">
+        <img src="/assets/art/menu_profile.jpg" alt="" class="fixed inset-0 w-full h-full object-cover pixel-art opacity-20 pointer-events-none" />
+        <div class="fixed inset-0 bg-gradient-to-b from-[#0b0d10]/80 via-[#0b0d10]/70 to-[#0b0d10]/95 pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto space-y-6">
+          <div class="flex items-center justify-between">
+            <button id="back" class="ds-nav-link inline-flex items-center gap-2">&larr; ${t('back')}</button>
+            <button id="openCreateCharacter" class="btn-ember !py-2 !px-5 !text-xs">+ Создать персонажа</button>
+          </div>
+
+          <!-- Карточка аккаунта игрока -->
+          <div class="grimoire-card p-6 flex flex-col md:flex-row items-center justify-between gap-6">
+            <div class="flex items-center gap-5">
+              ${userAvatar}
+              <div>
+                <p class="font-display text-[11px] uppercase tracking-[0.22em] text-[#c88b3a]">Профиль игрока</p>
+                <h2 class="font-display text-2xl sm:text-3xl text-[#f3ead8] tracking-wider">${escapeHtml(username)}</h2>
+                <p class="text-xs text-[#9c9484] mt-1">
+                  Героев: <span class="text-[#e2d9c8]">${characters.length}</span> &bull;
+                  Кампаний: <span class="text-[#e2d9c8]">${campaignsCount}</span>
+                </p>
               </div>
             </div>
-            <div class="lg:col-span-2 space-y-6">
-              <div class="bg-black/50 rounded-xl p-6 border border-gray-800">
-                <h3 class="text-2xl font-semibold mb-6">${t('statistics')}</h3>
-                <div class="grid md:grid-cols-3 gap-6">
-                  <div class="text-center p-4 bg-gray-800/50 rounded-lg"><div class="text-3xl font-bold text-[var(--primary)]">0</div><div class="text-gray-400">${t('gamesPlayed')}</div></div>
-                  <div class="text-center p-4 bg-gray-800/50 rounded-lg"><div class="text-3xl font-bold text-[var(--secondary)]">0</div><div class="text-gray-400">${t('hoursPlayed')}</div></div>
-                  <div class="text-center p-4 bg-gray-800/50 rounded-lg"><div class="text-3xl font-bold text-yellow-400">0</div><div class="text-gray-400">${t('achievements')}</div></div>
+            <div class="flex flex-wrap items-center gap-3">
+              <button id="changeAvatarBtn" class="btn-iron !py-2 !px-4 !text-xs">${t('changeAvatar')}</button>
+              <button id="changeUsernameBtn" class="btn-iron !py-2 !px-4 !text-xs">${t('changeUsername')}</button>
+            </div>
+          </div>
+
+          <!-- Список созданных персонажей -->
+          <div>
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="font-display text-sm uppercase tracking-[0.2em] text-[#c88b3a]">Мои персонажи</h3>
+              <span class="text-xs text-[#8b8579]">Выбери героя, чтобы открыть его лист</span>
+            </div>
+
+            ${
+              characters.length > 0
+                ? `<div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    ${characters
+                      .map((c) => {
+                        const isActive = activeChar && c.id === activeChar.id;
+                        const miniAvatar = c.avatarUrl
+                          ? `<img src="${escapeHtml(c.avatarUrl)}" alt="" class="w-12 h-12 rounded-full object-cover border border-[#c88b3a]/50 shrink-0">`
+                          : `<div class="w-12 h-12 rounded-full border border-[#c88b3a]/40 bg-[#14171d] flex items-center justify-center font-display text-lg text-[#e2d9c8] shrink-0">${escapeHtml((c.name || '?').charAt(0).toUpperCase())}</div>`;
+                        return `
+                          <button type="button" data-char-select="${escapeHtml(c.id)}" class="hero-roster-card ${isActive ? 'hero-roster-card--active' : ''} p-4 text-left flex items-center gap-3.5">
+                            ${miniAvatar}
+                            <div class="min-w-0">
+                              <div class="font-display text-sm text-[#f3ead8] truncate">${escapeHtml(c.name)}</div>
+                              <div class="text-xs text-[#9cb3a6] truncate">${escapeHtml(getClassName(c.classId))}</div>
+                              <div class="text-[11px] text-[#8b8579] truncate">${escapeHtml(getRaceName(c.race))} &bull; Ур. ${c.level || 1}</div>
+                            </div>
+                          </button>`;
+                      })
+                      .join('')}
+                  </div>`
+                : `<div class="grimoire-card p-10 text-center">
+                    <div class="font-display text-xl text-[#efe7d6] uppercase tracking-widest mb-2">У тебя пока нет героев</div>
+                    <p class="font-lore text-lg text-[#9c9484] mb-6">Создай первого персонажа — выбери расу, класс, распредели характеристики и собери снаряжение.</p>
+                    <button id="createFirstCharacter" class="btn-ember">Создать персонажа</button>
+                  </div>`
+            }
+          </div>
+
+          <!-- Лист выбранного персонажа (обновляется точечно) -->
+          <div id="profileSheetHost">
+            ${activeChar ? renderProfileSheetMarkup(activeChar) : ''}
+          </div>
+
+          <!-- Последние кампании -->
+          <div class="grimoire-card p-6">
+            <h4 class="font-display text-sm uppercase tracking-[0.18em] text-[#c88b3a] mb-4">${t('recentCampaigns')}</h4>
+            ${
+              campaignsCount > 0
+                ? `<div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    ${state.campaigns
+                      .slice(0, 6)
+                      .map(
+                        (c) => `
+                      <div class="p-3.5 bg-[#0e1014]/90 border border-[#c88b3a]/20 flex items-center justify-between gap-3">
+                        <div class="truncate">
+                          <div class="font-display text-sm text-[#efe7d6] truncate">${escapeHtml(c.name)}</div>
+                          <div class="text-xs text-[#8b8579]">${t(c.tone)} &bull; ${t(c.difficulty)}</div>
+                        </div>
+                        <button data-action="select-campaign" data-id="${c.id}" class="btn-iron !py-1.5 !px-3 !text-[11px] shrink-0">${t('continue')}</button>
+                      </div>`
+                      )
+                      .join('')}
+                  </div>`
+                : `<p class="text-sm text-[#7f786d] font-lore italic">${t('noSavedCampaigns')}</p>`
+            }
+          </div>
+        </div>
+      </div>`;
+  },
+
+  'create-character'() {
+    const draft = state.characterDraft;
+    if (!draft) return '';
+    const isEditing = Boolean(draft.id);
+
+    return `
+      <div class="min-h-screen relative bg-[#0b0d10] text-[#e2d9c8] py-8 px-4 sm:px-6 overflow-hidden page-enter">
+        <img src="/assets/art/menu_profile.jpg" alt="" class="fixed inset-0 w-full h-full object-cover pixel-art opacity-15 pointer-events-none" />
+        <div class="fixed inset-0 bg-gradient-to-b from-[#0b0d10]/85 via-[#0b0d10]/80 to-[#0b0d10]/95 pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-6xl mx-auto">
+          <div class="flex items-center justify-between mb-6">
+            <button id="cancelCharacter" class="ds-nav-link inline-flex items-center gap-2">&larr; ${state.characterReturnPage === 'new-game' ? 'Назад к новой игре' : 'Назад в профиль'}</button>
+            <h2 class="font-display text-xl sm:text-2xl uppercase tracking-[0.16em] text-[#f3ead8]">
+              ${isEditing ? 'Редактирование героя' : 'Кузница персонажей'}
+            </h2>
+          </div>
+
+          <div class="grid lg:grid-cols-12 gap-6">
+            <!-- Левая колонка: портрет, генерация-заглушка и живые теги -->
+            <div class="lg:col-span-4 space-y-6">
+              <div class="grimoire-card p-6 text-center space-y-5">
+                <div class="text-xs font-display uppercase tracking-[0.2em] text-[#c88b3a]">Облик героя</div>
+                <div id="draftAvatarHost">${renderDraftAvatarMarkup(draft)}</div>
+
+                <div class="space-y-3 text-left">
+                  <div>
+                    <label class="block text-[11px] uppercase tracking-[0.14em] text-[#9c9484] mb-1.5">URL портрета</label>
+                    <input id="charAvatarUrl" type="text" value="${escapeHtml(draft.avatarUrl || '')}" placeholder="https://..." class="ds-input !text-xs" />
+                  </div>
+
+                  <div class="grid grid-cols-2 gap-2">
+                    <label class="btn-iron !py-2 !px-2 !text-[11px] cursor-pointer text-center">
+                      Загрузить файл
+                      <input id="charAvatarFile" type="file" accept="image/*" class="hidden" />
+                    </label>
+                    <button type="button" id="stubGenerateAvatar" class="btn-ember !py-2 !px-2 !text-[11px]">
+                      Сгенерировать
+                    </button>
+                  </div>
+                  <p class="text-[11px] text-[#7f786d] leading-snug">
+                    Кнопка «Сгенерировать» подключится к сервису изображений — сейчас доступна как заглушка с предпросмотром промпта.
+                  </p>
                 </div>
               </div>
-              <div class="bg-black/50 rounded-xl p-6 border border-gray-800">
-                <h3 class="text-2xl font-semibold mb-6">${t('recentCampaigns')}</h3>
-                <div class="text-center py-12 text-gray-500">${t('noSavedCampaigns')}</div>
+
+              <!-- Живые теги -->
+              <div id="draftTagsHost" class="grimoire-card p-6 space-y-4">
+                ${renderDraftTagsMarkup(draft)}
+              </div>
+            </div>
+
+            <!-- Правая колонка: форма создания -->
+            <div class="lg:col-span-8 space-y-6">
+              <div class="grimoire-card p-6 space-y-5">
+                <h3 class="font-display text-base uppercase tracking-[0.18em] text-[#9cb3a6] border-b border-[#c88b3a]/20 pb-2">
+                  Основа персонажа
+                </h3>
+
+                <div class="grid sm:grid-cols-2 gap-4">
+                  <div class="sm:col-span-2">
+                    <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">Имя героя</label>
+                    <input id="charName" type="text" value="${escapeHtml(draft.name || '')}" placeholder="Например: Сигвард из Катарины" class="ds-input" />
+                  </div>
+
+                  <div>
+                    <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">Раса</label>
+                    <select id="charRace" class="ds-select">
+                      ${RACES.map(
+                        (r) =>
+                          `<option value="${r.id}" ${draft.race === r.id ? 'selected' : ''}>${r.name} (${r.bonus})</option>`
+                      ).join('')}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">Класс</label>
+                    <select id="charClass" class="ds-select">
+                      ${CLASSES.map(
+                        (c) =>
+                          `<option value="${c.id}" ${draft.classId === c.id ? 'selected' : ''}>${c.name}</option>`
+                      ).join('')}
+                    </select>
+                  </div>
+                </div>
+
+                <div class="flex items-center justify-between pt-1">
+                  <span class="text-xs text-[#8b8579]">Можно подставить рекомендуемые статы, снаряжение и умения выбранного класса.</span>
+                  <button type="button" id="applyClassPreset" class="btn-iron !py-1.5 !px-3 !text-[11px] shrink-0">Стартовый набор класса</button>
+                </div>
+
+                <div>
+                  <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">Описание и предыстория</label>
+                  <textarea id="charDescription" rows="4" placeholder="Откуда пришёл твой герой, что он ищет и чего боится..." class="ds-input resize-y">${escapeHtml(draft.description || '')}</textarea>
+                </div>
+              </div>
+
+              <!-- Распределение характеристик (обновляется точечно) -->
+              <div id="draftStatsHost" class="grimoire-card p-6 space-y-4">
+                ${renderDraftStatsMarkup(draft)}
+              </div>
+
+              <!-- Инвентарь, черты и способности (обновляется точечно) -->
+              <div id="draftListsHost" class="grimoire-card p-6 grid md:grid-cols-3 gap-6">
+                ${renderDraftListsMarkup(draft)}
+              </div>
+
+              <div class="flex items-center justify-end gap-4 pt-2">
+                <button type="button" id="cancelCharacterBottom" class="btn-iron">Отмена</button>
+                <button type="button" id="saveCharacterBtn" class="btn-ember">
+                  ${isEditing ? 'Сохранить изменения' : 'Создать героя'}
+                </button>
               </div>
             </div>
           </div>
@@ -543,36 +1827,50 @@ export const pages = {
   },
 
   tutorial() {
-    const steps = [
-      { title: t('createRoom'), content: "Нажмите 'Новая игра', чтобы создать комнату. Система выдаст уникальный 4-значный код." },
-      { title: t('joinByCode'), content: "Нажмите 'Войти в комнату' и введите 4-значный код, чтобы присоединиться." },
-      { title: t('gameReady'), content: "В лобби нажмите 'Готов'. Хост может начать игру, когда все готовы." },
-      { title: 'Игровой процесс', content: 'Мастер описывает сцены и реагирует на действия. Используйте кнопки действий или ввод текста.' },
-    ];
+    const activeIdx = Math.min(TUTORIAL_NOTES.length - 1, Math.max(0, state.tutorialActiveIdx || 0));
 
     return `
-      <div class="min-h-screen bg-[var(--background)] text-white p-6">
-        <div class="max-w-4xl mx-auto">
-          <button id="back" class="mb-8 flex items-center text-[var(--primary)] hover:text-[var(--primary)]/80">&larr; ${t('back')}</button>
-          <h2 class="text-4xl font-bold mb-8 text-center">${t('howToPlay')}</h2>
-          <div class="space-y-8">
-            ${steps
+      <div class="min-h-screen relative bg-[#0b0d10] text-[#e2d9c8] py-8 px-4 sm:px-6 overflow-hidden page-enter">
+        <img src="/assets/art/menu_adventure.jpg" alt="" class="fixed inset-0 w-full h-full object-cover pixel-art opacity-35 vivid-art pointer-events-none" />
+        <div class="fixed inset-0 bg-gradient-to-b from-[#0b0d10]/75 via-[#0b0d10]/70 to-[#0b0d10]/95 pointer-events-none"></div>
+
+        <div class="relative z-10 max-w-4xl mx-auto">
+          <div class="flex items-center justify-between mb-8">
+            <button id="back" class="ds-nav-link inline-flex items-center gap-2">&larr; ${t('back')}</button>
+            <button id="toggleAllNotes" class="btn-iron !py-2 !px-4 !text-xs">
+              ${state.tutorialShowAll ? t('showOneNote') : t('showAllNotes')}
+            </button>
+          </div>
+
+          <div class="text-center mb-10">
+            <p class="font-display text-xs uppercase tracking-[0.28em] text-[#c88b3a] mb-2">${t('stoneSigns')}</p>
+            <h2 class="font-display text-3xl sm:text-4xl text-[#f3ead8] uppercase tracking-[0.14em]">${t('howToPlay')}</h2>
+            <div class="ornament-divider mt-4"><span class="ornament-diamond"></span></div>
+            <p class="font-lore italic text-lg text-[#a9a091] mt-3">
+              ${t('stoneSignsSub')}
+            </p>
+          </div>
+
+          <!-- Тлеющие оранжевые знаки на камне -->
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-10">
+            ${TUTORIAL_NOTES
               .map(
-                (step, i) => `
-              <div class="bg-black/50 rounded-xl overflow-hidden border border-gray-800">
-                <div class="p-6">
-                  <div class="flex items-center mb-4">
-                    <div class="w-8 h-8 bg-gradient-to-r from-[var(--primary)] to-[var(--secondary)] rounded-full flex items-center justify-center font-bold mr-3">${i + 1}</div>
-                    <h3 class="text-2xl font-semibold">${step.title}</h3>
-                  </div>
-                  <p class="text-lg text-gray-300">${step.content}</p>
-                </div>
-              </div>`
+                (n, i) => `
+              <button type="button" data-rune-select="${i}" class="soapstone-card ${!state.tutorialShowAll && i === activeIdx ? 'soapstone-card--active' : ''}">
+                ${soapstoneSvg(i)}
+                <span class="font-display text-[11px] uppercase tracking-[0.14em] text-[#e2d9c8]">${n.num}. ${t(n.shortKey)}</span>
+              </button>`
               )
               .join('')}
           </div>
+
+          <!-- Окно(а) записок Dark Souls (обновляется точечно) -->
+          <div id="tutorialNotesHost" class="space-y-6">
+            ${renderTutorialNotesMarkup()}
+          </div>
+
           <div class="text-center mt-12">
-            <button id="tutorialStart" class="bg-gradient-to-r from-[var(--primary)] to-[var(--secondary)] hover:from-[var(--primary)]/90 hover:to-[var(--secondary)]/90 px-8 py-3 rounded-lg font-semibold text-lg transition-all">${t('startGame')}</button>
+            <button id="tutorialStart" class="btn-ember">${t('newGame')}</button>
           </div>
         </div>
       </div>`;
