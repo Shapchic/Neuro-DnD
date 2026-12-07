@@ -64,6 +64,6 @@ export const api = {
 
   getRoomDetails: (roomCode) => api.fetchJSON(`/rooms/${roomCode}`),
 
-  rollDice: (expression) =>
-    api.fetchJSON('/dice/roll', { method: 'POST', body: { expression } }),
+  rollDice: (sides) =>
+    api.fetchJSON('/dice/roll', { method: 'POST', body: { sides } }),
 };
