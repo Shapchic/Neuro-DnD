@@ -3,7 +3,7 @@ import { state } from './state.js';
 export const HERO_SCENES = [
   {
     id: 'castle',
-    img: '/assets/art/hero_castle.jpg',
+    img: '/assets/art/hero_castle.webp',
     nameKey: 'sceneCastle',
     descKey: 'sceneCastleDesc',
     fireX: '22%',
@@ -12,7 +12,7 @@ export const HERO_SCENES = [
   },
   {
     id: 'shrine',
-    img: '/assets/art/hero_shrine.jpg',
+    img: '/assets/art/hero_shrine.webp',
     nameKey: 'sceneShrine',
     descKey: 'sceneShrineDesc',
     fireX: '31%',

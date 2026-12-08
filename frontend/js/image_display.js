@@ -1,7 +1,7 @@
 import { state, saveActiveSession } from './state.js';
 import { t } from './i18n.js';
 
-export const DEFAULT_SCENE_IMAGE = '/assets/art/menu_chronicles.jpg';
+export const DEFAULT_SCENE_IMAGE = '/assets/art/menu_chronicles.webp';
 
 const TYPE_META = {
   location: {
@@ -371,8 +371,12 @@ export function openImageLightbox(src, caption = 'Иллюстрация сце�
       : [{ src, title: caption, type: 'location' }];
   let currentIdx = Math.max(0, Math.min(items.length - 1, startIndex));
 
+  const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const modal = document.createElement('div');
   modal.className = 'fixed inset-0 bg-black/90 z-50 flex items-center justify-center p-4 sm:p-8 backdrop-blur-sm';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-label', caption);
 
   const renderModal = () => {
     const cur = items[currentIdx];
@@ -416,6 +420,7 @@ export function openImageLightbox(src, caption = 'Иллюстрация сце�
   const close = () => {
     modal.remove();
     window.removeEventListener('keydown', onKey);
+    prevFocus?.focus?.();
   };
   const onKey = (e) => {
     if (e.key === 'Escape') close();
