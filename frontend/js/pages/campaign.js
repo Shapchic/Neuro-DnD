@@ -22,8 +22,14 @@ export function renderPublicRoomsMarkup(roomsList, status = 'idle') {
     <div class="space-y-2.5">
       ${roomsList
         .map((r) => {
-          const count = Array.isArray(r.players) ? r.players.length : 1;
-          const isFull = count >= 4;
+          const count =
+            typeof r.players_count === 'number'
+              ? r.players_count
+              : Array.isArray(r.players)
+              ? r.players.length
+              : 1;
+          const maxPlayers = typeof r.max_players === 'number' && r.max_players > 0 ? r.max_players : 4;
+          const isFull = count >= maxPlayers;
           return `
             <div class="p-3.5 bg-[#0e1014]/90 border border-[#c88b3a]/20 hover:border-[#c88b3a]/55 transition-colors flex items-center justify-between gap-3">
               <div class="min-w-0">
@@ -31,7 +37,7 @@ export function renderPublicRoomsMarkup(roomsList, status = 'idle') {
                 <div class="flex items-center gap-2 text-[11px] text-[#9c9484] mt-0.5">
                   <span class="font-mono text-[#ffcf7a] tracking-widest">${escapeHtml(r.room_code)}</span>
                   <span>&bull;</span>
-                  <span>${t('membersCount')}: ${count}/4</span>
+                  <span>${t('membersCount')}: ${count}/${maxPlayers}</span>
                 </div>
               </div>
               <button

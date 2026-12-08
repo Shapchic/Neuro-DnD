@@ -199,18 +199,20 @@ async def update_json_async(
 # --- User Management ---
 
 
-def find_user_by_email(email: str) -> Optional[UserProfile]:
-    """Finds a user by email (case-insensitive) by checking the global index."""
-    index = read_json(config.INDEX_FILE)
-    if not index or 'users' not in index:
+class UserConflictError(ValueError):
+    """Raised when registering a user conflicts with an existing email or username."""
+
+
+def _find_user_by_email_in_index(index: Optional[Dict[str, Any]], email: str) -> Optional[UserProfile]:
+    if not index or "users" not in index:
         return None
 
-    user_email_map = index['users']
+    user_email_map = index["users"]
     target = email.strip().lower()
     for stored_email, meta in user_email_map.items():
         if stored_email.strip().lower() == target:
-            user_code = meta.get("user_code")
-            profile_path = get_user_profile_file(user_code)
+            user_code = meta.get("user_code") if isinstance(meta, dict) else None
+            profile_path = get_user_profile_file(user_code) if user_code else None
             if profile_path:
                 profile_data = read_json(profile_path)
                 if profile_data:
@@ -218,21 +220,21 @@ def find_user_by_email(email: str) -> Optional[UserProfile]:
     return None
 
 
-async def find_user_by_email_async(email: str) -> Optional[UserProfile]:
-    return await asyncio.to_thread(find_user_by_email, email)
-
-
-def find_user_by_username(username: str, exclude_user_code: Optional[str] = None) -> Optional[UserProfile]:
-    """Finds a user by username (case-insensitive) across index and user directories."""
+def _find_user_by_username_in_index(
+    index: Optional[Dict[str, Any]],
+    username: str,
+    exclude_user_code: Optional[str] = None,
+) -> Optional[UserProfile]:
     target = username.strip().lower()
     if not target:
         return None
 
-    index = read_json(config.INDEX_FILE) or {}
-    user_email_map = index.get('users', {})
+    user_email_map = (index or {}).get("users", {})
     checked_codes = set()
 
     for _, meta in user_email_map.items():
+        if not isinstance(meta, dict):
+            continue
         user_code = meta.get("user_code")
         if not user_code or user_code == exclude_user_code:
             checked_codes.add(user_code)
@@ -259,6 +261,37 @@ def find_user_by_username(username: str, exclude_user_code: Optional[str] = None
     return None
 
 
+def _upsert_user_in_index(index: Dict[str, Any], user_profile: UserProfile) -> Dict[str, Any]:
+    users_map = index.setdefault("users", {})
+    stale_keys = [
+        k for k, v in users_map.items()
+        if isinstance(v, dict) and v.get("user_code") == user_profile.user_code and k != user_profile.email
+    ]
+    for k in stale_keys:
+        del users_map[k]
+    users_map[user_profile.email] = {
+        "user_code": user_profile.user_code,
+        "username": user_profile.username,
+    }
+    return index
+
+
+def find_user_by_email(email: str) -> Optional[UserProfile]:
+    """Finds a user by email (case-insensitive) by checking the global index."""
+    index = read_json(config.INDEX_FILE)
+    return _find_user_by_email_in_index(index, email)
+
+
+async def find_user_by_email_async(email: str) -> Optional[UserProfile]:
+    return await asyncio.to_thread(find_user_by_email, email)
+
+
+def find_user_by_username(username: str, exclude_user_code: Optional[str] = None) -> Optional[UserProfile]:
+    """Finds a user by username (case-insensitive) across index and user directories."""
+    index = read_json(config.INDEX_FILE)
+    return _find_user_by_username_in_index(index, username, exclude_user_code)
+
+
 async def find_user_by_username_async(
     username: str,
     exclude_user_code: Optional[str] = None,
@@ -269,24 +302,74 @@ async def find_user_by_username_async(
 def add_user_to_index(user_profile: UserProfile):
     """Atomically adds or updates a user's email, code, and username in the global index."""
     def _updater(index: Dict[str, Any]) -> Dict[str, Any]:
-        users_map = index.setdefault("users", {})
-        stale_keys = [
-            k for k, v in users_map.items()
-            if isinstance(v, dict) and v.get("user_code") == user_profile.user_code and k != user_profile.email
-        ]
-        for k in stale_keys:
-            del users_map[k]
-        users_map[user_profile.email] = {
-            "user_code": user_profile.user_code,
-            "username": user_profile.username,
-        }
-        return index
+        return _upsert_user_in_index(index, user_profile)
 
     update_json(config.INDEX_FILE, _updater, default_factory=lambda: {"users": {}, "campaigns": {}})
 
 
 async def add_user_to_index_async(user_profile: UserProfile) -> None:
     await asyncio.to_thread(add_user_to_index, user_profile)
+
+
+def register_user_atomically(user_profile: UserProfile) -> UserProfile:
+    """
+    Atomically checks email/username uniqueness, writes profile.json, and updates INDEX_FILE
+    under a single INDEX_FILE thread + file lock to prevent TOCTOU registration races.
+    """
+    def _updater(index: Dict[str, Any]) -> Dict[str, Any]:
+        if _find_user_by_email_in_index(index, user_profile.email):
+            raise UserConflictError("Email already registered")
+        if _find_user_by_username_in_index(index, user_profile.username):
+            raise UserConflictError("Username already taken")
+
+        profile_path = get_user_profile_file(user_profile.user_code)
+        if not profile_path:
+            raise ValueError("Invalid generated user code")
+
+        write_json(profile_path, user_profile.model_dump())
+        return _upsert_user_in_index(index, user_profile)
+
+    update_json(config.INDEX_FILE, _updater, default_factory=lambda: {"users": {}, "campaigns": {}})
+    return user_profile
+
+
+async def register_user_atomically_async(user_profile: UserProfile) -> UserProfile:
+    return await asyncio.to_thread(register_user_atomically, user_profile)
+
+
+def update_user_profile_atomically(user_code: str, update_data: Dict[str, Any]) -> UserProfile:
+    """
+    Atomically checks username uniqueness (if changing username), writes updated profile.json,
+    and updates INDEX_FILE under a single INDEX_FILE lock to prevent TOCTOU rename races.
+    """
+    profile_path = get_user_profile_file(user_code)
+    if not profile_path:
+        raise FileNotFoundError("User profile file not found.")
+
+    result_holder: Dict[str, UserProfile] = {}
+
+    def _updater(index: Dict[str, Any]) -> Dict[str, Any]:
+        profile_data = read_json(profile_path)
+        if not profile_data:
+            raise FileNotFoundError("User profile file not found.")
+
+        latest_user = UserProfile(**profile_data)
+        new_username = update_data.get("username")
+        if new_username is not None:
+            if _find_user_by_username_in_index(index, new_username, exclude_user_code=user_code):
+                raise UserConflictError("Username already taken")
+
+        updated_user = latest_user.model_copy(update=update_data)
+        write_json(profile_path, updated_user.model_dump())
+        result_holder["user"] = updated_user
+        return _upsert_user_in_index(index, updated_user)
+
+    update_json(config.INDEX_FILE, _updater, default_factory=lambda: {"users": {}, "campaigns": {}})
+    return result_holder["user"]
+
+
+async def update_user_profile_atomically_async(user_code: str, update_data: Dict[str, Any]) -> UserProfile:
+    return await asyncio.to_thread(update_user_profile_atomically, user_code, update_data)
 
 
 # --- Room Management (Disk helpers + In-Memory Store) ---

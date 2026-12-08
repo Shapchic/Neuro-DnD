@@ -5,6 +5,7 @@ from typing import Optional, Dict, Any, AsyncGenerator
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 
 from server.core import config
 from server.core.limiter import gpu_limiter
@@ -161,6 +162,42 @@ def _sse_event(payload: dict) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+class _SlotGuardedStream:
+    """
+    Wraps an async generator so that the acquired gpu_limiter slot is guaranteed
+    to be released even if the stream is closed or cancelled before its first __anext__().
+    """
+
+    def __init__(self, inner_gen: AsyncGenerator[str, None], slot_cm):
+        self._inner = inner_gen
+        self._slot_cm = slot_cm
+        self._released = False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self) -> str:
+        try:
+            return await self._inner.__anext__()
+        except StopAsyncIteration:
+            await self.release()
+            raise
+        except BaseException:
+            await self.release()
+            raise
+
+    async def aclose(self) -> None:
+        try:
+            await self._inner.aclose()
+        finally:
+            await self.release()
+
+    async def release(self) -> None:
+        if not self._released:
+            self._released = True
+            await self._slot_cm.__aexit__(None, None, None)
+
+
 @router.post("/complete", response_model=AICompleteResponse)
 async def get_ai_completion(
     request: AICompleteRequest,
@@ -198,59 +235,62 @@ async def get_ai_completion(
             "stream": True,
         }
 
+        # Acquire GPU slot BEFORE returning StreamingResponse so queue timeout raises genuine HTTP 503
+        slot_cm = gpu_limiter.acquire_text_slot()
+        await slot_cm.__aenter__()
+
         async def sse_generator() -> AsyncGenerator[str, None]:
             full_raw = ""
             sent_clean_len = 0
             meta_started = False
 
-            async with gpu_limiter.acquire_text_slot():
-                try:
-                    async with httpx.AsyncClient(timeout=config.QWEN_TIMEOUT) as client:
-                        async with client.stream("POST", config.QWEN_API_URL, json=payload) as response:
-                            response.raise_for_status()
-                            async for line in response.aiter_lines():
-                                line = line.strip()
-                                if not line:
-                                    continue
-                                try:
-                                    chunk_obj = json.loads(line)
-                                except json.JSONDecodeError:
-                                    continue
+            try:
+                async with httpx.AsyncClient(timeout=config.QWEN_TIMEOUT) as client:
+                    async with client.stream("POST", config.QWEN_API_URL, json=payload) as response:
+                        response.raise_for_status()
+                        async for line in response.aiter_lines():
+                            line = line.strip()
+                            if not line:
+                                continue
+                            try:
+                                chunk_obj = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
 
-                                token = chunk_obj.get("response", "")
-                                if token:
-                                    full_raw += token
-                                    if not meta_started:
-                                        fence_idx = full_raw.find("```json")
-                                        if fence_idx >= 0:
-                                            meta_started = True
-                                            visible = full_raw[:fence_idx].rstrip()
-                                            if len(visible) > sent_clean_len:
-                                                delta = visible[sent_clean_len:]
-                                                sent_clean_len = len(visible)
-                                                yield _sse_event({"token": delta})
-                                        else:
-                                            # Keep a 7-char lookbehind so partial "```json" fences are never leaked
-                                            safe_end = max(sent_clean_len, len(full_raw) - 7)
-                                            if safe_end > sent_clean_len:
-                                                delta = full_raw[sent_clean_len:safe_end]
-                                                sent_clean_len = safe_end
-                                                yield _sse_event({"token": delta})
+                            token = chunk_obj.get("response", "")
+                            if token:
+                                full_raw += token
+                                if not meta_started:
+                                    fence_idx = full_raw.find("```json")
+                                    if fence_idx >= 0:
+                                        meta_started = True
+                                        visible = full_raw[:fence_idx].rstrip()
+                                        if len(visible) > sent_clean_len:
+                                            delta = visible[sent_clean_len:]
+                                            sent_clean_len = len(visible)
+                                            yield _sse_event({"token": delta})
+                                    else:
+                                        # Keep a 7-char lookbehind so partial "```json" fences are never leaked
+                                        safe_end = max(sent_clean_len, len(full_raw) - 7)
+                                        if safe_end > sent_clean_len:
+                                            delta = full_raw[sent_clean_len:safe_end]
+                                            sent_clean_len = safe_end
+                                            yield _sse_event({"token": delta})
 
-                                if chunk_obj.get("done"):
-                                    break
-                except httpx.TimeoutException as exc:
-                    yield _sse_event({"error": f"Timeout waiting for AI inference service ({config.QWEN_TIMEOUT}s): {exc}"})
-                    return
-                except httpx.HTTPStatusError as exc:
-                    yield _sse_event({"error": f"AI service returned HTTP error {exc.response.status_code}"})
-                    return
-                except httpx.RequestError as exc:
-                    yield _sse_event({"error": f"Failed to connect to AI service: {exc}"})
-                    return
-                except Exception as exc:
-                    yield _sse_event({"error": f"Unexpected error calling AI service: {exc}"})
-                    return
+                            if chunk_obj.get("done"):
+                                break
+            except httpx.TimeoutException as exc:
+                yield _sse_event({"error": f"Timeout waiting for AI inference service ({config.QWEN_TIMEOUT}s): {exc}"})
+                return
+            except httpx.HTTPStatusError as exc:
+                yield _sse_event({"error": f"AI service returned HTTP error {exc.response.status_code}"})
+                return
+            except httpx.RequestError as exc:
+                yield _sse_event({"error": f"Failed to connect to AI service: {exc}"})
+                return
+            except Exception as exc:
+                yield _sse_event({"error": f"Unexpected error calling AI service: {exc}"})
+                return
 
             parsed = parse_ai_response(full_raw)
             parsed = await enrich_meta_with_images(parsed)
@@ -269,11 +309,17 @@ async def get_ai_completion(
                 done_payload["images"] = parsed.images
             yield _sse_event(done_payload)
 
-        return StreamingResponse(
-            sse_generator(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+        guarded_stream = _SlotGuardedStream(sse_generator(), slot_cm)
+        try:
+            return StreamingResponse(
+                guarded_stream,
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                background=BackgroundTask(guarded_stream.release),
+            )
+        except Exception:
+            await guarded_stream.release()
+            raise
 
     # 3. Standard non-streaming JSON branch
     payload = {

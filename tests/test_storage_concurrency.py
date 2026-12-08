@@ -146,7 +146,7 @@ async def test_in_memory_room_store_concurrency_and_flush(isolated_storage):
             )
     await asyncio.gather(*tasks)
 
-    live_room = await get_room_details(code)
+    live_room = await get_room_details(code, user_code=users[0])
     assert len(live_room.players) == 4
     assert set(live_room.ready_players) == set(users)
     assert len(live_room.messages) == 12
@@ -156,7 +156,7 @@ async def test_in_memory_room_store_concurrency_and_flush(isolated_storage):
     assert flushed is True
     storage.room_store.reset()
 
-    reloaded = await get_room_details(code)
+    reloaded = await get_room_details(code, user_code=users[0])
     assert len(reloaded.players) == 4
     assert set(reloaded.ready_players) == set(users)
     assert len(reloaded.messages) == 12

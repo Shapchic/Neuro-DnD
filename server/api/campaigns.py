@@ -174,7 +174,7 @@ async def save_campaign_checkpoint(
         "label": label,
         "is_auto": is_auto,
         "saved_at": now.isoformat(),
-        "file": str(checkpoint_file),
+        "file": checkpoint_file.name,
     }
 
 
@@ -206,7 +206,7 @@ async def list_campaign_checkpoints(
                 label=data.get("label") or cp_id,
                 is_auto=bool(data.get("is_auto", cp_id == "cp_auto")),
                 saved_at=saved_at_raw,
-                file=str(cp_file),
+                file=cp_file.name,
                 snapshot=data.get("snapshot"),
             )
         )

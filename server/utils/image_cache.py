@@ -60,6 +60,7 @@ class ImageCacheManager:
         self.enabled = enabled if enabled is not None else config.ENABLE_IMAGE_CACHE
 
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.index_file.parent.mkdir(parents=True, exist_ok=True)
         self.lock_path = self.index_file.with_suffix(".lock")
 
     def _get_lock(self) -> filelock.FileLock:

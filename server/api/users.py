@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional
 
 from server.core import storage
@@ -10,8 +10,18 @@ router = APIRouter(prefix="/users", tags=["Users"])
 
 
 class UpdateProfileRequest(BaseModel):
-    username: Optional[str] = None
-    avatar_url: Optional[str] = None
+    username: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    avatar_url: Optional[str] = Field(default=None, max_length=2000000)
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None:
+            cleaned = v.strip()
+            if not cleaned:
+                raise ValueError("Username cannot be empty or whitespace")
+            return cleaned
+        return v
 
 
 @router.put("/profile", response_model=UserProfileResponse)
@@ -25,18 +35,23 @@ async def update_user_profile(
         raise HTTPException(status_code=404, detail="User profile file not found.")
 
     update_data = request.dict(exclude_unset=True)
-    if "username" in update_data and update_data["username"] is not None:
+    if update_data.get("username") is None:
+        update_data.pop("username", None)
+    else:
         new_username = update_data["username"].strip()
         if not new_username:
             raise HTTPException(status_code=400, detail="Username cannot be empty")
-        if await storage.find_user_by_username_async(new_username, exclude_user_code=current_user.user_code):
-            raise HTTPException(status_code=409, detail="Username already taken")
         update_data["username"] = new_username
 
-    updated_user = current_user.copy(update=update_data)
-
-    await storage.write_json_async(profile_path, updated_user.dict())
-    await storage.add_user_to_index_async(updated_user)
+    try:
+        updated_user = await storage.update_user_profile_atomically_async(
+            current_user.user_code,
+            update_data,
+        )
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="User profile file not found.")
+    except storage.UserConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
     return updated_user
 

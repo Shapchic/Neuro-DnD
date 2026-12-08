@@ -47,12 +47,6 @@ async def register_user(request: RegisterRequest):
     if not username:
         raise HTTPException(status_code=400, detail="Username cannot be empty")
 
-    if await storage.find_user_by_email_async(email):
-        raise HTTPException(status_code=409, detail="Email already registered")
-
-    if await storage.find_user_by_username_async(username):
-        raise HTTPException(status_code=409, detail="Username already taken")
-
     hashed_password = security.hash_password(request.password)
 
     new_user = UserProfile(
@@ -61,9 +55,10 @@ async def register_user(request: RegisterRequest):
         hashed_password=hashed_password,
     )
 
-    profile_path = storage.get_user_profile_file(new_user.user_code)
-    await storage.write_json_async(profile_path, new_user.dict())
-    await storage.add_user_to_index_async(new_user)
+    try:
+        await storage.register_user_atomically_async(new_user)
+    except storage.UserConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
     return AuthResponse(user_code=new_user.user_code, profile=new_user.dict())
 
