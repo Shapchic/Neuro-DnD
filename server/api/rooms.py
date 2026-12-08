@@ -1,6 +1,6 @@
 import random
 import string
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Body
 
@@ -17,6 +17,9 @@ from server.core.models import (
     RoomDetailsResponse,
 )
 from server.api.auth import get_current_user_code
+from server.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/rooms", tags=["Rooms & Lobby"])
 
@@ -84,7 +87,7 @@ async def _build_room_response(room_dict: dict) -> RoomDetailsResponse:
         ready_players=ready_players,
         players_info=players_info,
         messages=messages,
-        created_at=room_dict.get("created_at") or datetime.utcnow(),
+        created_at=room_dict.get("created_at") or datetime.now(timezone.utc),
     )
 
 
@@ -133,6 +136,7 @@ async def create_room(
         return room_dict
 
     created_room = await storage.room_store.mutate(_mutator)
+    logger.info("Room created: %s by host %s (public=%s)", created_room["room_code"], user_code, request.is_public)
     return await _build_room_response(created_room)
 
 
@@ -151,7 +155,7 @@ async def list_public_rooms():
                 is_public=True,
                 players_count=len(r.get("players") or []),
                 max_players=4,
-                created_at=r.get("created_at") or datetime.utcnow(),
+                created_at=r.get("created_at") or datetime.now(timezone.utc),
             )
         )
     return summaries
@@ -182,9 +186,11 @@ async def join_room(
     def _mutator(all_rooms: list) -> dict:
         room_to_join = next((r for r in all_rooms if r.get('room_code') == target_code), None)
         if not room_to_join:
+            logger.warning("Join failed: room %s not found (user=%s)", target_code, user_code)
             raise HTTPException(status_code=404, detail="Room not found")
 
         if user_code not in room_to_join['players'] and len(room_to_join['players']) >= 4:
+            logger.warning("Join rejected: room %s is full (user=%s)", target_code, user_code)
             raise HTTPException(status_code=409, detail="Room is full")
 
         if user_code not in room_to_join['players']:
@@ -201,6 +207,7 @@ async def join_room(
         return room_to_join
 
     updated_room = await storage.room_store.mutate(_mutator)
+    logger.info("User %s joined room %s", user_code, target_code)
     room_resp = await _build_room_response(updated_room)
     return {
         "message": "Successfully joined room",
@@ -323,4 +330,5 @@ async def leave_room(
     existed = await storage.room_store.mutate(_mutator)
     if not existed:
         return {"message": "Room already removed"}
+    logger.info("User %s left room %s", user_code, target_code)
     return {"message": "Left room", "room_code": target_code}

@@ -9,6 +9,7 @@ from server.utils.image_cache import (
     clear_cache,
     get_cache_stats,
 )
+from server.utils.logger import configure_logging, get_logger
 
 __all__ = [
     "compute_prompt_hash",
@@ -17,4 +18,6 @@ __all__ = [
     "cleanup_cache",
     "clear_cache",
     "get_cache_stats",
+    "configure_logging",
+    "get_logger",
 ]

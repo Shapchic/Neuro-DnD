@@ -11,6 +11,9 @@ import filelock
 from server.core import config
 from server.core.fs_utils import atomic_replace, get_path_lock
 from server.core.models import UserProfile
+from server.utils.logger import get_logger
+
+logger = get_logger("storage")
 
 _get_path_lock = get_path_lock
 
@@ -95,8 +98,8 @@ def _write_json_unlocked(file_path: Path, data: Any) -> None:
         if os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
-            except OSError:
-                pass
+            except OSError as cleanup_err:
+                logger.warning("Failed to remove temporary file %s: %s", tmp_path, cleanup_err)
         raise
 
 
@@ -120,7 +123,8 @@ def read_json(file_path: Path) -> Optional[Any]:
                     return None
                 with open(file_path, 'r', encoding='utf-8') as f:
                     return json.load(f)
-    except (json.JSONDecodeError, OSError, filelock.Timeout):
+    except (json.JSONDecodeError, OSError, filelock.Timeout) as exc:
+        logger.warning("Failed to read JSON file %s: %s", file_path, exc)
         return None
 
 
@@ -162,7 +166,8 @@ def update_json(
                 try:
                     with open(file_path, 'r', encoding='utf-8') as f:
                         current = json.load(f)
-                except (json.JSONDecodeError, OSError):
+                except (json.JSONDecodeError, OSError) as exc:
+                    logger.warning("Failed to parse existing JSON during update of %s: %s", file_path, exc)
                     current = None
 
             if current is None and default_factory is not None:

@@ -17,3 +17,5 @@ venv/
 # data/index.json
 data/images/*
 !data/images/.gitkeep
+data/cache/
+data/logs/

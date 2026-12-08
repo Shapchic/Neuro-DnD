@@ -13,6 +13,9 @@ from server.core.models import AICompleteRequest, AICompleteResponse
 from server.api.auth import get_current_user_code
 from server.api.images import try_generate_scene_asset
 from server.utils import image_cache
+from server.utils.logger import get_logger
+
+logger = get_logger("api.ai")
 
 router = APIRouter(prefix="/ai", tags=["AI"])
 
@@ -56,7 +59,7 @@ def parse_ai_response(response_text: str) -> AICompleteResponse:
         try:
             meta_data = normalize_master_meta(json.loads(json_str))
         except json.JSONDecodeError:
-            print(f"Warning: Failed to parse JSON metadata from AI response: {json_str}")
+            logger.warning("Failed to parse JSON metadata from AI response: %s", json_str)
             meta_data = {"error": "failed_to_parse_json"}
 
     return AICompleteResponse(text=text_content, meta=meta_data)
@@ -280,15 +283,19 @@ async def get_ai_completion(
                             if chunk_obj.get("done"):
                                 break
             except httpx.TimeoutException as exc:
+                logger.warning("SSE AI inference timeout: %s", exc)
                 yield _sse_event({"error": f"Timeout waiting for AI inference service ({config.QWEN_TIMEOUT}s): {exc}"})
                 return
             except httpx.HTTPStatusError as exc:
+                logger.warning("SSE AI service HTTP error %s", exc.response.status_code)
                 yield _sse_event({"error": f"AI service returned HTTP error {exc.response.status_code}"})
                 return
             except httpx.RequestError as exc:
+                logger.warning("SSE AI service connection error: %s", exc)
                 yield _sse_event({"error": f"Failed to connect to AI service: {exc}"})
                 return
             except Exception as exc:
+                logger.exception("Unexpected error during SSE AI inference: %s", exc)
                 yield _sse_event({"error": f"Unexpected error calling AI service: {exc}"})
                 return
 

@@ -1,10 +1,10 @@
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional, Any, Dict, Literal
 from pydantic import BaseModel, Field, field_validator
 
-# --- Validation Helpers ---
+# --- Validation & Time Helpers ---
 
 
 def _require_non_empty(value: str, label: str = "Field") -> str:
@@ -13,6 +13,9 @@ def _require_non_empty(value: str, label: str = "Field") -> str:
         raise ValueError(f"{label} cannot be empty or whitespace")
     return cleaned
 
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 # --- Base Models ---
 
@@ -23,7 +26,7 @@ class UserProfile(BaseModel):
     email: str # In a real app, this would be validated and kept secure
     hashed_password: str
     avatar_url: Optional[str] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
 
 class UserSettings(BaseModel):
     theme: str = "dark"
@@ -33,7 +36,7 @@ class UserSettings(BaseModel):
 class Message(BaseModel):
     role: Literal["user", "assistant", "system"] # 'user', 'assistant', or 'system'
     content: str = Field(..., min_length=1, max_length=32000)
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    timestamp: datetime = Field(default_factory=_utc_now)
 
     @field_validator("role", mode="before")
     @classmethod
@@ -55,7 +58,7 @@ class CampaignMeta(BaseModel):
     host_user_code: str
     players: List[str] = []
     status: str = "active" # e.g., 'active', 'archived', 'completed'
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
 
 class CampaignJournal(BaseModel):
     entries: List[Message] = []
@@ -93,7 +96,7 @@ class Room(BaseModel):
     ready_players: List[str] = []
     messages: List[RoomChatMessage] = []
     player_heroes: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
 
 
 # --- API Request/Response Models ---
@@ -160,8 +163,8 @@ class CharacterPayload(BaseModel):
 
 class CharacterRecord(CharacterPayload):
     id: str
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
+    updated_at: datetime = Field(default_factory=_utc_now)
 
 # Rooms
 class CreateRoomRequest(BaseModel):

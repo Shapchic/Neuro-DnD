@@ -11,6 +11,9 @@ import filelock
 
 from server.core import config
 from server.core.fs_utils import atomic_replace, get_path_lock
+from server.utils.logger import get_logger
+
+logger = get_logger("image_cache")
 
 
 def compute_prompt_hash(
@@ -81,7 +84,8 @@ class ImageCacheManager:
                 if isinstance(data, dict) and "entries" in data:
                     return data
                 return {"version": 1, "entries": {}}
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.warning("Failed to read image cache index %s: %s", self.index_file, exc)
             return {"version": 1, "entries": {}}
 
     def _write_index_unlocked(self, data: Dict[str, Any]):
@@ -103,8 +107,8 @@ class ImageCacheManager:
             if os.path.exists(tmp_path):
                 try:
                     os.unlink(tmp_path)
-                except OSError:
-                    pass
+                except OSError as cleanup_err:
+                    logger.warning("Failed to remove temp index file %s: %s", tmp_path, cleanup_err)
             raise
 
     def get(
@@ -189,8 +193,8 @@ class ImageCacheManager:
                 if os.path.exists(tmp_path):
                     try:
                         os.unlink(tmp_path)
-                    except OSError:
-                        pass
+                    except OSError as cleanup_err:
+                        logger.warning("Failed to remove temp image file %s: %s", tmp_path, cleanup_err)
                 raise
 
             file_size = target_path.stat().st_size
@@ -261,8 +265,8 @@ class ImageCacheManager:
                     del entries[h]
                     total_size -= entry_size
                     deleted_count += 1
-                except OSError:
-                    pass
+                except OSError as exc:
+                    logger.warning("Failed to delete evicted cache image %s: %s", p, exc)
 
             self._write_index_unlocked(index)
 
@@ -280,8 +284,8 @@ class ImageCacheManager:
                         if p.exists():
                             p.unlink()
                             deleted_count += 1
-                except OSError:
-                    pass
+                except OSError as exc:
+                    logger.warning("Failed to clear cached image %s: %s", p, exc)
             self._write_index_unlocked({"version": 1, "entries": {}})
         return deleted_count
 

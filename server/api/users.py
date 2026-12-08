@@ -5,6 +5,9 @@ from typing import Optional
 from server.core import storage
 from server.core.models import UserSettings, UserProfile, UserProfileResponse
 from server.api.auth import get_current_user_code, get_current_user
+from server.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
@@ -34,7 +37,7 @@ async def update_user_profile(
     if not profile_path:
         raise HTTPException(status_code=404, detail="User profile file not found.")
 
-    update_data = request.dict(exclude_unset=True)
+    update_data = request.model_dump(exclude_unset=True)
     if update_data.get("username") is None:
         update_data.pop("username", None)
     else:
@@ -51,7 +54,10 @@ async def update_user_profile(
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="User profile file not found.")
     except storage.UserConflictError as exc:
+        logger.warning("Profile rename conflict for user %s -> %s", current_user.user_code, update_data.get("username"))
         raise HTTPException(status_code=409, detail=str(exc))
+
+    logger.info("Updated profile for user %s (username=%s)", updated_user.user_code, updated_user.username)
 
     return updated_user
 
@@ -83,5 +89,6 @@ async def update_user_settings(
     if not settings_path:
         raise HTTPException(status_code=400, detail="Invalid user code format.")
 
-    await storage.write_json_async(settings_path, settings.dict())
+    await storage.write_json_async(settings_path, settings.model_dump())
+    logger.info("Updated settings for user %s", user_code)
     return settings
