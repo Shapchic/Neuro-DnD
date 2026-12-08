@@ -132,20 +132,53 @@ async function pollLobbyRoom(notifyManual = false) {
   if (!notifyManual && document.hidden) return;
 
   try {
-    const prevPlayers = (state.currentRoom.players || []).join(',');
+    const prevSig = JSON.stringify({
+      players: state.currentRoom.players || [],
+      ready: state.currentRoom.ready_players || [],
+      info: state.currentRoom.players_info || [],
+      msgs: (state.currentRoom.messages || []).length,
+    });
     const prevCount = (state.currentRoom.players || []).length;
     const fresh = await api.getRoomDetails(state.currentRoom.room_code);
     if (!fresh) return;
 
     state.currentRoom = fresh;
-    const nextPlayers = (fresh.players || []).join(',');
+    const nextSig = JSON.stringify({
+      players: fresh.players || [],
+      ready: fresh.ready_players || [],
+      info: fresh.players_info || [],
+      msgs: (fresh.messages || []).length,
+    });
     const nextCount = (fresh.players || []).length;
 
-    if (nextPlayers !== prevPlayers || notifyManual) {
+    if (nextSig !== prevSig || notifyManual) {
       const host = qs('#lobbyPlayersHost');
       const cnt = qs('#lobbyPlayersCount');
       if (host) host.innerHTML = renderLobbyPlayersMarkup();
       if (cnt) cnt.textContent = String(nextCount);
+
+      // Если сервер отдаёт общий чат комнаты (fresh.messages) — синхронизируем его точечно
+      if (Array.isArray(fresh.messages) && fresh.messages.length > 0) {
+        state.lobbyMessages = fresh.messages.map((m) => ({
+          sender: m.sender || m.username || t('companionWord'),
+          text: m.text || m.content || '',
+          timestamp: m.timestamp || '',
+        }));
+        const chatBox = qs('#lobbyChatBox');
+        if (chatBox) {
+          chatBox.innerHTML = `<div class="text-[#c88b3a] italic text-xs">${t('system')}: ${t('youJoined')}</div>`;
+          state.lobbyMessages.forEach((msg) => {
+            const row = document.createElement('div');
+            row.innerHTML = `<span class="font-display text-xs text-[#9cb3a6]"></span><span class="text-[#e2d9c8] ml-1"></span><span class="text-[10px] text-[#6d675e] ml-1.5"></span>`;
+            row.children[0].textContent = `${msg.sender}:`;
+            row.children[1].textContent = msg.text;
+            row.children[2].textContent = msg.timestamp;
+            chatBox.appendChild(row);
+          });
+          chatBox.scrollTop = chatBox.scrollHeight;
+        }
+      }
+
       saveActiveSession();
 
       if (nextCount > prevCount) {

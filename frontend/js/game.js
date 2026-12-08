@@ -369,7 +369,26 @@ export async function sendAction(text, onUpdate) {
     const messagesForApi = introMsg ? [introMsg, ...historyMessages] : historyMessages;
     const structuredContext = buildStructuredContext(activeHero);
 
-    const response = await api.getAiCompletion(campaignId, messagesForApi, structuredContext);
+    let streamEntry = null;
+    const onStreamToken = (partialText) => {
+      if (!streamEntry) {
+        streamEntry = { role: 'assistant', content: partialText, streaming: true, time: nowTime() };
+        state.sceneHistory.push(streamEntry);
+        onUpdate();
+        return;
+      }
+      streamEntry.content = partialText;
+      const liveEl = document.getElementById('streamingMasterText');
+      if (liveEl) {
+        liveEl.textContent = partialText;
+        const sb = document.getElementById('sceneBox');
+        if (sb) sb.scrollTop = sb.scrollHeight;
+      } else {
+        onUpdate();
+      }
+    };
+
+    const response = await api.getAiCompletion(campaignId, messagesForApi, structuredContext, onStreamToken);
     const replyTime = nowTime();
     const normalizedImg = normalizeImageSource(
       response.image || response.meta?.location_image || response.meta?.enemy_image || response.meta?.image
@@ -384,7 +403,14 @@ export async function sendAction(text, onUpdate) {
     applyMasterMeta(response.meta, activeHero, replyTime);
     extractImagesFromMasterResponse(response);
 
-    state.sceneHistory.push(assistantMessage);
+    if (streamEntry) {
+      streamEntry.content = assistantMessage.content;
+      streamEntry.image = assistantMessage.image;
+      streamEntry.time = replyTime;
+      delete streamEntry.streaming;
+    } else {
+      state.sceneHistory.push(assistantMessage);
+    }
     api.addJournalEntry(campaignId, 'assistant', response.text).catch(() => {});
     state.chatMessages.push({
       id: Date.now(),
@@ -430,10 +456,11 @@ export function renderSceneHistoryMarkup() {
       : items
           .map((scene) => {
             if (scene.role === 'assistant') {
+              const liveAttr = scene.streaming ? 'id="streamingMasterText"' : '';
               return `
                 <div class="mb-5 pl-4 border-l-2 border-[#c88b3a]/60">
                   <div class="font-display text-[10px] uppercase tracking-[0.2em] text-[#c88b3a] mb-1">${t('masterLabel')} ${scene.time ? `• ${escapeHtml(scene.time)}` : ''}</div>
-                  <p class="font-lore text-lg sm:text-xl text-[#efe7d6] leading-relaxed whitespace-pre-line">${escapeHtml(scene.content)}</p>
+                  <p ${liveAttr} class="font-lore text-lg sm:text-xl text-[#efe7d6] leading-relaxed whitespace-pre-line">${escapeHtml(scene.content)}</p>
                   ${scene.image ? `<img src="${escapeHtml(scene.image)}" alt="Сцена" data-scene-inline-img="${escapeHtml(scene.image)}" class="mt-3 w-full max-h-72 object-cover border border-[#c88b3a]/30 cursor-pointer hover:border-[#c88b3a]/70 transition-colors" />` : ''}
                 </div>`;
             }

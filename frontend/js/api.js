@@ -125,12 +125,131 @@ export const api = {
   updateUserSettings: (theme, language) =>
     api.fetchJSON('/users/settings', { method: 'PUT', body: { theme, language } }),
 
-  getAiCompletion: (campaignId, messages, context = null) =>
-    api.fetchJSON('/ai/complete', {
-      method: 'POST',
-      timeoutMs: MASTER_TIMEOUT_MS,
-      body: context ? { campaign_id: campaignId, messages, context } : { campaign_id: campaignId, messages },
-    }),
+  getAiCompletion: async (campaignId, messages, context = null, onToken = null) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Нет подключения к сети.');
+    }
+
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/x-ndjson, application/json',
+    };
+    const userCode = storage.getUserCode();
+    if (userCode) headers['X-User-Code'] = userCode;
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), MASTER_TIMEOUT_MS) : null;
+    const body = context ? { campaign_id: campaignId, messages, context } : { campaign_id: campaignId, messages };
+
+    try {
+      const response = await fetch(`${api.BASE_URL}/ai/complete`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: controller ? controller.signal : undefined,
+      });
+
+      if (response.status === 401) {
+        if (onUnauthorizedCb) onUnauthorizedCb();
+        throw new Error('Сессия истекла. Войдите в аккаунт заново.');
+      }
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ detail: response.statusText }));
+        throw new Error(errorData.detail || `HTTP ${response.status}`);
+      }
+
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      const isStream =
+        response.body &&
+        (contentType.includes('text/event-stream') ||
+          contentType.includes('application/x-ndjson') ||
+          contentType.includes('text/plain'));
+
+      // Обычный JSON-ответ (текущая реализация server/api/ai.py)
+      if (!isStream) {
+        return response.json();
+      }
+
+      // Потоковый ответ (SSE / NDJSON) — обновляем текст сцены по словам в реальном времени
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let fullText = '';
+      let finalMeta = null;
+      let finalImage = null;
+      let finalImages = null;
+
+      const stripTrailingMetaBlock = (raw) => {
+        const idx = raw.indexOf('```json');
+        return idx >= 0 ? raw.slice(0, idx).trimEnd() : raw;
+      };
+
+      const processLine = (line) => {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith(':')) return;
+        const payloadStr = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed;
+        if (!payloadStr || payloadStr === '[DONE]') return;
+
+        try {
+          const obj = JSON.parse(payloadStr);
+          const chunk = obj.token ?? obj.delta ?? obj.chunk ?? obj.response ?? '';
+          if (typeof chunk === 'string' && chunk) {
+            fullText += chunk;
+            if (onToken) onToken(stripTrailingMetaBlock(fullText));
+          } else if (typeof obj.text === 'string' && obj.done) {
+            fullText = obj.text;
+            if (onToken) onToken(stripTrailingMetaBlock(fullText));
+          }
+          if (obj.meta && typeof obj.meta === 'object') finalMeta = obj.meta;
+          if (obj.image) finalImage = obj.image;
+          if (Array.isArray(obj.images)) finalImages = obj.images;
+        } catch {
+          // Если сервер шлёт чистый текстовый поток без JSON-обёртки
+          fullText += payloadStr;
+          if (onToken) onToken(stripTrailingMetaBlock(fullText));
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+        lines.forEach(processLine);
+      }
+      if (buffer.trim()) processLine(buffer);
+
+      // Если сервер слал сырой текст модели с ```json ... ``` блоком в конце — вырезаем meta
+      let cleanText = fullText;
+      if (!finalMeta) {
+        const m = fullText.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+        if (m) {
+          cleanText = fullText.replace(m[0], '').trim();
+          try {
+            finalMeta = JSON.parse(m[1]);
+          } catch {
+            // ignore malformed meta
+          }
+        }
+      }
+
+      return {
+        text: cleanText.trim(),
+        meta: finalMeta,
+        image: finalImage,
+        images: finalImages,
+      };
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Превышено время ожидания ответа сервера (timeout).');
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  },
 
   createRoom: (isPublic, name) =>
     api.fetchJSON('/rooms', { method: 'POST', body: { is_public: isPublic, name } }),

@@ -38,7 +38,28 @@
 
 ---
 
-## 3. Контракт ответа Мастера (`POST /api/ai/complete`)
+## 3. Стриминг ответов Мастера (SSE / NDJSON) — для Роли 1 и Роли 4
+
+Клиент в `frontend/js/api.js` (`getAiCompletion`) **уже умеет принимать потоковые ответы** без каких-либо правок на фронтенде!
+
+- В запросе `POST /api/ai/complete` фронт отправляет заголовок `Accept: text/event-stream, application/x-ndjson, application/json`.
+- Если сервер отвечает обычным `application/json` (как сейчас в `server/api/ai.py`) — работает стандартный режим.
+- Если сервер перевести на потоковую генерацию (`Ollama stream: true` + FastAPI `StreamingResponse` с `media_type="text/event-stream"` или `"application/x-ndjson"`), текст начнёт печататься в сцене **сразу по словам в реальном времени**, а не ждать 20–40 секунд!
+
+### Формат чанков, который понимает клиент
+
+1. **SSE (`Content-Type: text/event-stream`) — рекомендуемый вариант:**
+   ```text
+   data: {"token": "Туман "}
+   data: {"token": "сгущается над мостом..."}
+   data: {"done": true, "meta": {"hp_delta": -2, "roll_sides": 20, "roll_reason": "Ловкость"}, "image": "/data/images/bridge.webp"}
+   ```
+2. **NDJSON (`Content-Type: application/x-ndjson`)** — те же JSON-объекты построчно (поддерживаются ключи `token`, `delta`, `chunk` и даже сырой формат Ollama `response`).
+3. Если модель в потоке шлёт сырой текст с блоком ```` ```json ... ``` ```` в самом конце — клиент автоматически прячет этот блок от игрока во время печати и сам парсит его в `meta` по завершении потока.
+
+---
+
+## 4. Контракт ответа Мастера (`POST /api/ai/complete`)
 
 Фронтенд (`frontend/js/game.js` + `frontend/js/image_display.js`) **запрещает игроку вручную менять HP, бросать произвольные кубы, редактировать черты, инвентарь и способности**. Всем этим управляет блок `meta` из ответа сервера (`server/api/ai.py` уже умеет вырезать блок ` ```json ... ``` ` из ответа).
 
@@ -94,7 +115,7 @@
 
 ---
 
-## 3. Интеграция картинок и галереи (`frontend/js/image_display.js`)
+## 5. Интеграция картинок и галереи (`frontend/js/image_display.js`)
 
 Для стыковки с **Ролью 1** (`image_gallery.js`) и **Ролью 2** (`server/api/image_routes.py`) модуль экспортирует функции и глобальный хук `window.NeuroImages`:
 
@@ -107,7 +128,7 @@
 
 ---
 
-## 4. Где сейчас стоят заглушки на фронтенде (куда подключать новые API)
+## 6. Где сейчас стоят заглушки на фронтенде (куда подключать новые API)
 
 1. **Генерация портрета героя (`#stubGenerateAvatar`)**
    - Файл: `frontend/js/app.js` (обработчик `on('stubGenerateAvatar', 'click', ...)`).
@@ -121,15 +142,20 @@
    - Сейчас слоты чекпоинтов (до 12 шт. на кампанию + откат) хранятся в `localStorage` (`neuro_dnd_checkpoints_{userCode}`).
    - Если понадобится серверное хранение — заменить `listCampaignCheckpoints`, `saveCampaignCheckpoint`, `restoreCampaignCheckpoint`, `deleteCampaignCheckpointSlot`.
 
-4. **Чат лобби и статус готовности других игроков (`frontend/js/app.js`)**
-   - Поллинг `GET /api/rooms/{code}` уже работает каждые 3.5 сек и обновляет список участников.
-   - Чат лобби (`#lobbyChatForm`) и флаг готовности (`#toggleReady`) сейчас локальные — при появлении эндпоинтов `/api/rooms/{code}/ready` и `/api/rooms/{code}/chat` (или WebSocket) подключаются прямо в этих двух обработчиках.
+4. **Чат лобби и статус готовности других игроков (`frontend/js/app.js`, `frontend/js/pages/campaign.js`)**
+   - Поллинг `GET /api/rooms/{code}` работает каждые 3.5 сек.
+   - Клиент **уже умеет подхватывать расширенные поля комнаты**, если Роль 4 добавит их в ответ `GET /api/rooms/{code}`:
+     - `players_info`: `[{ user_code, username, hero_name, hero_class, avatar_url, ready }]` — покажет реальные имена, классы и готовность спутников;
+     - `ready_players`: `["user_code_1", ...]` — упрощённый список готовых игроков;
+     - `messages`: `[{ sender, text, timestamp }]` — автоматически синхронизирует общий чат лобби.
+   - Отправка сообщений чата (`#lobbyChatForm`) и переключение готовности (`#toggleReady`) сейчас локальные — при появлении `POST /api/rooms/{code}/ready` и `POST /api/rooms/{code}/chat` подключаются в этих двух обработчиках.
 
 ---
 
-## 5. Заметки по текущему бэкенду (для Роли 4)
+## 7. Заметки по текущему бэкенду и оффлайн-режим
 
-1. **`server/api/rooms.py` — порядок роутов**:
+1. **Полная автономность фронта**: Tailwind (`/assets/vendor/tailwindcss.js`) и шрифты WOFF2 (`/assets/fonts/`, `css/fonts.css`) лежат локально — сайт полностью работает без доступа в интернет (удобно для защиты в локальной сети).
+2. **`server/api/rooms.py` — порядок роутов**:
    `@router.get("/{room_code}")` сейчас объявлен **выше** `@router.get("/public")`, поэтому запрос `GET /api/rooms/public` перехватывается как `room_code="public"` и отдаёт `404`. Достаточно перенести `/public` выше `/{room_code}` — блок публичных комнат на фронте заработает автоматически.
-2. **`server/api/auth.py` — проверка уникальности никнейма**:
+3. **`server/api/auth.py` — проверка уникальности никнейма**:
    Сейчас проверяется только дубликат `email`. Фронтенд уже готов обрабатывать ответ `409` с упоминанием `username` в `detail`, если добавить проверку уникальности ника на бэке.

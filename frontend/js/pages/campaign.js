@@ -51,6 +51,12 @@ export function renderPublicRoomsMarkup(roomsList, status = 'idle') {
 export function renderLobbyPlayersMarkup() {
   const room = state.currentRoom;
   const playersList = room?.players || [];
+  const playersInfoMap = new Map(
+    (Array.isArray(room?.players_info) ? room.players_info : [])
+      .filter((p) => p && p.user_code)
+      .map((p) => [p.user_code, p])
+  );
+  const readySet = new Set(Array.isArray(room?.ready_players) ? room.ready_players : []);
   const activeHero =
     (state.characters || []).find((c) => c.id === state.selectedCharacterId) ||
     (state.characters || [])[0] ||
@@ -61,22 +67,26 @@ export function renderLobbyPlayersMarkup() {
     .map((pCode, idx) => {
       const isMe = pCode === state.user?.user_code;
       const isHost = pCode === room?.host_user_code;
+      const info = playersInfoMap.get(pCode) || null;
+      const isPlayerReady = isMe ? ready : info ? Boolean(info.ready) : readySet.has(pCode);
       const displayName = isMe
         ? activeHero?.name || state.user?.username || t('you')
-        : `${t('companionWord')} #${idx + 1}`;
+        : info?.hero_name || info?.username || `${t('companionWord')} #${idx + 1}`;
       const subLabel =
         isMe && activeHero
           ? `${getClassName(activeHero.classId)} • ${getRaceName(activeHero.race)}`
+          : info?.hero_class
+          ? info.hero_class
           : isMe
           ? state.user?.username || ''
           : t('joinedCampfire');
-      const avatar =
-        isMe && activeHero?.avatarUrl
-          ? `<img src="${escapeHtml(activeHero.avatarUrl)}" alt="" class="w-11 h-11 rounded-full object-cover border border-[#c88b3a]/60 shrink-0" />`
-          : `<div class="w-11 h-11 rounded-full border border-[#c88b3a]/50 bg-[#151820] flex items-center justify-center font-display text-base text-[#f3ead8] shrink-0">${escapeHtml(displayName.charAt(0).toUpperCase())}</div>`;
+      const avatarUrl = isMe ? activeHero?.avatarUrl : info?.avatar_url;
+      const avatar = avatarUrl
+        ? `<img src="${escapeHtml(avatarUrl)}" alt="" class="w-11 h-11 rounded-full object-cover border border-[#c88b3a]/60 shrink-0" />`
+        : `<div class="w-11 h-11 rounded-full border border-[#c88b3a]/50 bg-[#151820] flex items-center justify-center font-display text-base text-[#f3ead8] shrink-0">${escapeHtml(displayName.charAt(0).toUpperCase())}</div>`;
 
       return `
-        <div class="p-3.5 bg-[#0e1014]/90 border ${isMe && ready ? 'border-[#c88b3a]' : 'border-[#c88b3a]/20'} flex items-center justify-between gap-3 transition-colors">
+        <div class="p-3.5 bg-[#0e1014]/90 border ${isPlayerReady ? 'border-[#c88b3a]' : 'border-[#c88b3a]/20'} flex items-center justify-between gap-3 transition-colors">
           <div class="flex items-center gap-3 min-w-0">
             ${avatar}
             <div class="min-w-0">
@@ -87,7 +97,7 @@ export function renderLobbyPlayersMarkup() {
               <div class="text-xs text-[#9cb3a6] truncate">${escapeHtml(subLabel)}</div>
             </div>
           </div>
-          <span class="w-2.5 h-2.5 rounded-full shrink-0 ${isMe ? (ready ? 'bg-[#7dd387] shadow-[0_0_8px_#7dd387]' : 'bg-[#6b655c]') : 'bg-[#7dd387]'}"></span>
+          <span class="w-2.5 h-2.5 rounded-full shrink-0 ${isPlayerReady ? 'bg-[#7dd387] shadow-[0_0_8px_#7dd387]' : 'bg-[#6b655c]'}"></span>
         </div>`;
     })
     .join('');
