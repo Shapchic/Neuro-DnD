@@ -325,6 +325,17 @@ class SoundEngine {
     this.playPianoNote(146.83, { delay: 0.025, velocity: 0.1, duration: 0.4, brightness: 460 }); // D3
   }
 
+  // Глубокий траурный аккорд для экрана «ВЫ ПОГИБЛИ» (C# minor low dirge)
+  playDeath() {
+    if (this.sfxVolume <= 0.01) return;
+    this.lastSfxAt = performance.now();
+    this.unlock();
+    this.playPianoNote(69.3, { delay: 0, velocity: 0.22, duration: 2.6, brightness: 360 }); // C#2
+    this.playPianoNote(103.83, { delay: 0.08, velocity: 0.16, duration: 2.4, brightness: 420 }); // G#2
+    this.playPianoNote(138.59, { delay: 0.16, velocity: 0.13, duration: 2.2, brightness: 480 }); // C#3
+    this.playPianoNote(146.83, { delay: 0.28, velocity: 0.08, duration: 1.9, brightness: 380 }); // D3 tension
+  }
+
   // Мягкий перекат кости + минорный обертон
   playDice() {
     if (this.sfxVolume <= 0.01) return;

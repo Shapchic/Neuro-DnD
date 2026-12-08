@@ -38,11 +38,13 @@
     import { normalizeImageSource } from '../js/image_display.js';
     import {
       state,
+      SCENE_PALETTES,
       saveCampaignCheckpoint,
       listCampaignCheckpoints,
       restoreCampaignCheckpoint,
       deleteCampaignCheckpoint,
     } from '../js/state.js';
+    import { recordVisitedLocation } from '../js/game.js';
 
     const out = document.getElementById('results');
     let passed = 0;
@@ -136,6 +138,23 @@
       assert(restored && state.heroCurrentHp === 22, 'HP rolled back to 22');
       assert(state.sceneHistory.length === 1, 'Scene history rolled back to 1 entry');
       deleteCampaignCheckpoint(testCampId);
+    });
+
+    test('all 4 bonfire themes have palettes and castle keeps original colors', () => {
+      assert(Object.keys(SCENE_PALETTES).length === 4, 'Expected 4 scene palettes');
+      assert(SCENE_PALETTES.castle.primary === '#c88b3a', 'Castle primary unchanged');
+      assert(SCENE_PALETTES.castle.background === '#0b0d10', 'Castle background unchanged');
+    });
+
+    test('recordVisitedLocation tracks unique nodes and revisit count', () => {
+      state.visitedLocations = [];
+      state.currentLocationName = '';
+      recordVisitedLocation('Таверна у леса', '10:00');
+      recordVisitedLocation('Разрушенный мост', '10:15');
+      recordVisitedLocation('Таверна у леса', '10:30');
+      assert(state.visitedLocations.length === 2, 'Should deduplicate revisited nodes');
+      assert(state.visitedLocations[0].visits === 2, 'Should increment revisit counter');
+      assert(state.currentLocationName === 'Таверна у леса', 'Current node updated');
     });
 
     document.getElementById('summary').innerHTML =

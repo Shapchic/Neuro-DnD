@@ -15,6 +15,9 @@ export const state = {
   journalEntries: [],
   currentSceneImage: null,
   currentSceneCaption: '',
+  visitedLocations: [], // [{ name, time, visits }]
+  currentLocationName: '',
+  justDied: false,
   sceneImages: [], // [{ id, src, type: 'location'|'enemy'|'prop', title, time }]
   activeSceneImageId: null,
   activeEnemyVisual: null, // { src, name, subtitle }
@@ -94,6 +97,8 @@ export function saveActiveSession() {
       heroCurrentHp: state.heroCurrentHp,
       currentSceneImage: state.currentSceneImage,
       currentSceneCaption: state.currentSceneCaption,
+      visitedLocations: (state.visitedLocations || []).slice(-20),
+      currentLocationName: state.currentLocationName || '',
       sceneImages: (state.sceneImages || []).slice(-16),
       activeSceneImageId: state.activeSceneImageId,
       activeEnemyVisual: state.activeEnemyVisual,
@@ -126,6 +131,8 @@ export function loadActiveSession() {
       heroCurrentHp: data.heroCurrentHp ?? null,
       currentSceneImage: data.currentSceneImage ?? null,
       currentSceneCaption: data.currentSceneCaption ?? '',
+      visitedLocations: Array.isArray(data.visitedLocations) ? data.visitedLocations : [],
+      currentLocationName: data.currentLocationName ?? '',
       sceneImages: Array.isArray(data.sceneImages) ? data.sceneImages : [],
       activeSceneImageId: data.activeSceneImageId ?? null,
       activeEnemyVisual: data.activeEnemyVisual ?? null,
@@ -226,6 +233,8 @@ export function saveCampaignCheckpoint(campaignId = state.currentCampaign?.id, o
       initiativeOrder: state.initiativeOrder || [],
       currentSceneImage: stripHeavyBase64(state.currentSceneImage),
       currentSceneCaption: state.currentSceneCaption || '',
+      visitedLocations: (state.visitedLocations || []).slice(-20),
+      currentLocationName: state.currentLocationName || '',
       sceneImages: compactSceneImages(state.sceneImages),
       activeSceneImageId: state.activeSceneImageId || null,
       activeEnemyVisual: state.activeEnemyVisual
@@ -268,6 +277,8 @@ export function restoreCampaignCheckpoint(campaignId, checkpointId = null) {
     state.initiativeOrder = [];
     state.currentSceneImage = null;
     state.currentSceneCaption = '';
+    state.visitedLocations = [];
+    state.currentLocationName = '';
     state.sceneImages = [];
     state.activeSceneImageId = null;
     state.activeEnemyVisual = null;
@@ -285,6 +296,9 @@ export function restoreCampaignCheckpoint(campaignId, checkpointId = null) {
   state.initiativeOrder = Array.isArray(cp.initiativeOrder) ? JSON.parse(JSON.stringify(cp.initiativeOrder)) : [];
   state.currentSceneImage = cp.currentSceneImage ?? null;
   state.currentSceneCaption = cp.currentSceneCaption ?? '';
+  state.visitedLocations = Array.isArray(cp.visitedLocations) ? JSON.parse(JSON.stringify(cp.visitedLocations)) : [];
+  state.currentLocationName = cp.currentLocationName ?? '';
+  state.justDied = false;
   state.sceneImages = Array.isArray(cp.sceneImages) ? JSON.parse(JSON.stringify(cp.sceneImages)) : [];
   state.activeSceneImageId = cp.activeSceneImageId ?? null;
   state.activeEnemyVisual = cp.activeEnemyVisual ? JSON.parse(JSON.stringify(cp.activeEnemyVisual)) : null;
@@ -332,9 +346,47 @@ export function deleteCampaignCheckpoint(campaignId) {
   }
 }
 
+export const SCENE_PALETTES = {
+  // Оригинальная палитра Грозовой крепости (не трогаем!)
+  castle: {
+    primary: '#c88b3a',
+    secondary: '#7a2828',
+    background: '#0b0d10',
+    papyrus: '#1f1b17',
+  },
+  // Храм Огня в лесу (DS1): мшистый изумруд и древнее золото
+  shrine: {
+    primary: '#93b874',
+    secondary: '#2d593e',
+    background: '#080d0a',
+    papyrus: '#151e18',
+  },
+  // Закат в Маджуле (DS2): тёплое янтарное золото и закатная терракота
+  majula: {
+    primary: '#e8a94e',
+    secondary: '#9c4324',
+    background: '#140f0b',
+    papyrus: '#251a12',
+  },
+  // Храм Огня Пепла (DS3): холодный пепельный сланец, серебро и винный багрянец
+  firelink3: {
+    primary: '#9eb4ca',
+    secondary: '#6b2535',
+    background: '#090b10',
+    papyrus: '#171a22',
+  },
+};
+
+export function getActiveScenePalette() {
+  return SCENE_PALETTES[state.heroScene] || SCENE_PALETTES.castle;
+}
+
 export function applyTheme() {
-  document.documentElement.style.setProperty('--primary', state.customTheme.primary);
-  document.documentElement.style.setProperty('--secondary', state.customTheme.secondary);
-  document.documentElement.style.setProperty('--background', state.customTheme.background);
+  const sceneId = SCENE_PALETTES[state.heroScene] ? state.heroScene : 'castle';
+  const pal = SCENE_PALETTES[sceneId];
+  document.documentElement.dataset.scene = sceneId;
+  document.documentElement.style.setProperty('--primary', pal.primary);
+  document.documentElement.style.setProperty('--secondary', pal.secondary);
+  document.documentElement.style.setProperty('--background', pal.background);
   document.documentElement.classList.add('dark');
 }

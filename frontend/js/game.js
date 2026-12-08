@@ -1,6 +1,7 @@
 import { state, saveActiveSession, saveCampaignCheckpoint } from './state.js';
 import { api } from './api.js';
 import { t } from './i18n.js';
+import { sound } from './audio.js';
 import { extractImagesFromMasterResponse, normalizeImageSource } from './image_display.js';
 import {
   computeMaxHp,
@@ -23,6 +24,28 @@ function nowTime() {
   return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+export function recordVisitedLocation(rawName, time = nowTime()) {
+  const name = String(rawName || '').trim();
+  if (!name) return;
+  if (!Array.isArray(state.visitedLocations)) state.visitedLocations = [];
+
+  const prevActive = state.currentLocationName;
+  state.currentLocationName = name;
+
+  const existing = state.visitedLocations.find((loc) => loc.name.toLowerCase() === name.toLowerCase());
+  if (existing) {
+    if (prevActive && prevActive.toLowerCase() !== name.toLowerCase()) {
+      existing.visits = (existing.visits || 1) + 1;
+      existing.time = time;
+    }
+    return;
+  }
+
+  state.visitedLocations.push({ name, time, visits: 1 });
+  if (state.visitedLocations.length > 20) {
+    state.visitedLocations = state.visitedLocations.slice(-20);
+  }
+}
 export function getActiveHero() {
   const list = state.characters || [];
   return list.find((c) => c.id === state.selectedCharacterId) || list[0] || null;
@@ -105,6 +128,7 @@ function applyMasterMeta(meta, activeHero, time) {
     }
 
     if (state.heroCurrentHp === 0 && prevHp > 0) {
+      state.justDied = true;
       state.journalEntries.unshift({ title: `${activeHero.name} пал без сознания`, time });
     }
   }
@@ -240,6 +264,7 @@ function applyMasterMeta(meta, activeHero, time) {
   // 6. Локация и иллюстрация сцены
   if (typeof meta.location === 'string' && meta.location.trim()) {
     state.currentSceneCaption = meta.location.trim();
+    recordVisitedLocation(meta.location.trim(), time);
   }
   const nextImg = meta.location_image || meta.enemy_image || meta.image;
   if (typeof nextImg === 'string' && nextImg.trim()) {
@@ -261,23 +286,46 @@ function formatServerError(error) {
 export async function rollDice(sides, onUpdate, isPrivate = false, checkContext = null) {
   if (state.isRolling) return;
   state.isRolling = true;
+  state.diceAnimState = {
+    rolling: true,
+    sides,
+    displayValue: Math.floor(Math.random() * sides) + 1,
+    reason: checkContext?.reason || null,
+    dc: checkContext?.dc ?? null,
+  };
   if (checkContext) {
     state.pendingCheck = null;
   }
   onUpdate();
 
-  let result;
-  try {
-    const serverRoll = await api.rollDice(sides);
-    result = serverRoll?.result ?? Math.floor(Math.random() * sides) + 1;
-  } catch {
-    result = Math.floor(Math.random() * sides) + 1;
-  }
+  // Параллельно запрашиваем результат у сервера и крутим 2D/SVG куб ~700мс
+  const rollRequest = api
+    .rollDice(sides)
+    .then((r) => r?.result ?? Math.floor(Math.random() * sides) + 1)
+    .catch(() => Math.floor(Math.random() * sides) + 1);
+
+  const animDone = new Promise((resolve) => {
+    const start = performance.now();
+    const duration = 700;
+    const tick = setInterval(() => {
+      const faceVal = Math.floor(Math.random() * sides) + 1;
+      if (state.diceAnimState) state.diceAnimState.displayValue = faceVal;
+      const faceEl = document.getElementById('diceFaceValue');
+      if (faceEl) faceEl.textContent = String(faceVal);
+      if (performance.now() - start >= duration) {
+        clearInterval(tick);
+        resolve();
+      }
+    }, 55);
+  });
+
+  const [result] = await Promise.all([rollRequest, animDone]);
 
   const timestamp = nowTime();
   const activeHero = getActiveHero();
   const player = activeHero?.name || state.user?.username || 'Игрок';
 
+  state.diceAnimState = null;
   state.diceRoll = {
     sides,
     result,
@@ -286,8 +334,15 @@ export async function rollDice(sides, onUpdate, isPrivate = false, checkContext 
     player,
     reason: checkContext?.reason || null,
     dc: checkContext?.dc ?? null,
+    justLanded: true,
   };
   state.isRolling = false;
+
+  if (sides === 20 && result === 20) {
+    sound.playConfirm();
+  } else if (sides === 20 && result === 1) {
+    sound.playError();
+  }
 
   if (!isPrivate) {
     const critTag = sides === 20 && result === 20 ? ' (КРИТ!)' : sides === 20 && result === 1 ? ' (ПРОВАЛ!)' : '';
@@ -310,8 +365,10 @@ export async function rollDice(sides, onUpdate, isPrivate = false, checkContext 
   saveCampaignCheckpoint();
   onUpdate();
 
-  // Если бросок был по запросу Мастера — сразу отправляем результат обратно, чтобы сюжет продолжился
+  // Даём игроку полсекунды увидеть выпавшую грань перед отправкой Мастеру
+  if (state.diceRoll) state.diceRoll.justLanded = false;
   if (checkContext && !isPrivate && state.currentCampaign?.id) {
+    await new Promise((r) => setTimeout(r, 550));
     const dcText = checkContext.dc ? ` против СЛ ${checkContext.dc}` : '';
     const autoAction = `Результат проверки «${checkContext.reason}» (d${sides}): выпало ${result}${dcText}.`;
     await sendAction(autoAction, onUpdate);
@@ -505,12 +562,73 @@ export function renderChatMessagesMarkup() {
     .join('');
 }
 
+function renderDiceSvg({ value = '20', sides = 20, mode = 'idle' }) {
+  const strokeColor =
+    mode === 'crit'
+      ? '#ffcf7a'
+      : mode === 'fumble'
+      ? '#d9534f'
+      : mode === 'rolling'
+      ? '#ffcf7a'
+      : 'var(--primary, #c88b3a)';
+  const fillBg =
+    mode === 'crit'
+      ? 'rgba(200, 139, 58, 0.22)'
+      : mode === 'fumble'
+      ? 'rgba(138, 34, 34, 0.28)'
+      : 'rgba(14, 16, 20, 0.92)';
+  const textColor =
+    mode === 'crit' ? '#ffdf9a' : mode === 'fumble' ? '#f28b82' : '#f3ead8';
+  const animClass =
+    mode === 'rolling'
+      ? 'dice-svg--rolling'
+      : mode === 'crit'
+      ? 'dice-svg--crit'
+      : mode === 'fumble'
+      ? 'dice-svg--fumble'
+      : mode === 'landed'
+      ? 'dice-svg--landed'
+      : '';
+
+  return `
+    <div class="dice-stage">
+      <svg class="dice-svg ${animClass}" viewBox="0 0 100 100" fill="none" aria-hidden="true">
+        <!-- Внешний десятигранник икосаэдра d20 -->
+        <polygon points="50,5 89,27 89,73 50,95 11,73 11,27" fill="${fillBg}" stroke="${strokeColor}" stroke-width="2.4" stroke-linejoin="round" />
+        <!-- Внутренние грани куба -->
+        <polygon points="50,21 76,65 24,65" fill="rgba(255,255,255,0.03)" stroke="${strokeColor}" stroke-width="1.3" stroke-opacity="0.7" />
+        <line x1="50" y1="5" x2="50" y2="21" stroke="${strokeColor}" stroke-width="1.2" stroke-opacity="0.6" />
+        <line x1="89" y1="27" x2="50" y2="21" stroke="${strokeColor}" stroke-width="1.2" stroke-opacity="0.55" />
+        <line x1="11" y1="27" x2="50" y2="21" stroke="${strokeColor}" stroke-width="1.2" stroke-opacity="0.55" />
+        <line x1="89" y1="27" x2="76" y2="65" stroke="${strokeColor}" stroke-width="1.2" stroke-opacity="0.55" />
+        <line x1="11" y1="27" x2="24" y2="65" stroke="${strokeColor}" stroke-width="1.2" stroke-opacity="0.55" />
+        <line x1="89" y1="73" x2="76" y2="65" stroke="${strokeColor}" stroke-width="1.2" stroke-opacity="0.55" />
+        <line x1="11" y1="73" x2="24" y2="65" stroke="${strokeColor}" stroke-width="1.2" stroke-opacity="0.55" />
+        <line x1="50" y1="95" x2="76" y2="65" stroke="${strokeColor}" stroke-width="1.2" stroke-opacity="0.55" />
+        <line x1="50" y1="95" x2="24" y2="65" stroke="${strokeColor}" stroke-width="1.2" stroke-opacity="0.55" />
+        <text id="diceFaceValue" x="50" y="55" text-anchor="middle" dominant-baseline="central" fill="${textColor}" font-family="Cinzel, Georgia, serif" font-weight="700" font-size="${String(value).length > 2 ? '18' : '24'}">${escapeHtml(value)}</text>
+      </svg>
+      <div class="text-[10px] font-mono uppercase tracking-[0.2em] text-[#8b8579] mt-1">d${sides}</div>
+    </div>`;
+}
+
 export function renderDiceResultMarkup() {
+  const anim = state.diceAnimState;
+  if (anim && anim.rolling) {
+    return `
+      <div class="p-3 bg-[#15110d] border border-[#c88b3a]/60 text-center space-y-1">
+        <div class="text-[10px] font-display uppercase tracking-[0.18em] text-[#ffcf7a] animate-pulse">${t('rollingDice')}</div>
+        ${renderDiceSvg({ value: anim.displayValue, sides: anim.sides, mode: 'rolling' })}
+        ${anim.reason ? `<div class="text-[11px] text-[#cfc7b8]">${escapeHtml(anim.reason)}</div>` : ''}
+      </div>`;
+  }
+
   const pending = state.pendingCheck;
   const pendingHtml = pending
     ? `
-      <div class="p-3 bg-[#17130f] border border-[#c88b3a]/60 space-y-2.5">
+      <div class="p-3 bg-[#17130f] border border-[#c88b3a]/60 space-y-2.5 text-center">
         <div class="text-[11px] font-display uppercase tracking-[0.14em] text-[#ffcf7a]">${escapeHtml(pending.reason)}${pending.dc ? ` (${t('dcShort')} ${pending.dc})` : ''}</div>
+        ${renderDiceSvg({ value: `d${pending.sides}`, sides: pending.sides, mode: 'idle' })}
         <button type="button" id="rollPendingCheckBtn" data-pending-sides="${pending.sides}" class="btn-ember w-full !py-2 !text-xs" ${state.isRolling ? 'disabled' : ''}>
           ${t('rollWord')} d${pending.sides}
         </button>
@@ -527,13 +645,65 @@ export function renderDiceResultMarkup() {
 
   const isCrit = state.diceRoll.sides === 20 && state.diceRoll.result === 20;
   const isFail = state.diceRoll.sides === 20 && state.diceRoll.result === 1;
+  const svgMode = isCrit ? 'crit' : isFail ? 'fumble' : state.diceRoll.justLanded ? 'landed' : 'idle';
   return `
     <div class="space-y-2.5">
       ${pendingHtml}
       <div class="text-center p-3 bg-[#0e1014] border ${isCrit ? 'border-[#ffcf7a]' : isFail ? 'border-[#b53838]' : 'border-[#c88b3a]/35'}">
         <div class="text-[10px] uppercase tracking-[0.16em] text-[#8b8579] mb-0.5">${escapeHtml(state.diceRoll.reason || t('lastRoll'))}</div>
-        <div class="font-display text-3xl ${isCrit ? 'text-[#ffcf7a]' : isFail ? 'text-[#e07070]' : 'text-[#c88b3a]'}">${state.diceRoll.result}</div>
-        <div class="text-[11px] text-[#9c9484] mt-0.5">d${state.diceRoll.sides}${state.diceRoll.dc ? ` / ${t('dcShort')} ${state.diceRoll.dc}` : ''} &bull; ${escapeHtml(state.diceRoll.timestamp)}</div>
+        ${renderDiceSvg({ value: state.diceRoll.result, sides: state.diceRoll.sides, mode: svgMode })}
+        ${isCrit ? `<div class="text-[11px] font-display uppercase tracking-[0.16em] text-[#ffcf7a] mt-1">${t('critSuccess')}</div>` : ''}
+        ${isFail ? `<div class="text-[11px] font-display uppercase tracking-[0.16em] text-[#e07070] mt-1">${t('critFail')}</div>` : ''}
+        <div class="text-[11px] text-[#9c9484] mt-1">d${state.diceRoll.sides}${state.diceRoll.dc ? ` / ${t('dcShort')} ${state.diceRoll.dc}` : ''} &bull; ${escapeHtml(state.diceRoll.timestamp)}</div>
+      </div>
+    </div>`;
+}
+
+// Карта локаций / граф пройденного пути
+export function renderLocationMapMarkup() {
+  const nodes = Array.isArray(state.visitedLocations) ? state.visitedLocations : [];
+  const activeName = state.currentLocationName || state.currentSceneCaption || state.currentCampaign?.name || '';
+  const list =
+    nodes.length > 0
+      ? nodes
+      : activeName
+      ? [{ name: activeName, time: t('justNow'), visits: 1 }]
+      : [];
+
+  if (list.length === 0) return '';
+
+  return `
+    <div class="grimoire-card p-4 space-y-3">
+      <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2">
+        <h3 class="font-display text-xs uppercase tracking-[0.2em] text-[#c88b3a]">${t('journeyMapTitle')}</h3>
+        <span class="text-[10px] font-mono text-[#8b8579]">${list.length}</span>
+      </div>
+      <div class="relative pl-5 space-y-3 max-h-48 overflow-y-auto pr-1">
+        <div class="absolute left-[7px] top-2 bottom-2 w-px border-l border-dashed border-[#c88b3a]/40 pointer-events-none"></div>
+        ${list
+          .map((loc, idx) => {
+            const isCurrent = activeName
+              ? loc.name.toLowerCase() === activeName.toLowerCase()
+              : idx === list.length - 1;
+            return `
+              <div class="relative flex items-start justify-between gap-2">
+                <span class="absolute -left-[18px] top-1.5 w-2.5 h-2.5 rotate-45 border ${
+                  isCurrent
+                    ? 'bg-[#c88b3a] border-[#ffcf7a] shadow-[0_0_10px_rgba(255,207,122,0.85)] animate-pulse'
+                    : 'bg-[#12151a] border-[#c88b3a]/50'
+                }"></span>
+                <div class="min-w-0">
+                  <div class="text-xs ${isCurrent ? 'font-display text-[#f3ead8]' : 'text-[#a9a091]'} truncate">${escapeHtml(loc.name)}</div>
+                  <div class="text-[10px] text-[#756f66]">${escapeHtml(loc.time || '')}${loc.visits > 1 ? ` &bull; &times;${loc.visits}` : ''}</div>
+                </div>
+                ${
+                  isCurrent
+                    ? `<span class="text-[9px] font-display uppercase tracking-widest px-1.5 py-0.5 border border-[#c88b3a]/60 text-[#ffcf7a] shrink-0">${t('hereBadge')}</span>`
+                    : ''
+                }
+              </div>`;
+          })
+          .join('')}
       </div>
     </div>`;
 }

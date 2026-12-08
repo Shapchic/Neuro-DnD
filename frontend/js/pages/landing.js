@@ -1,4 +1,4 @@
-import { state } from '../state.js';
+import { state, getActiveScenePalette } from '../state.js';
 import { t, HERO_SCENES } from '../i18n.js';
 import { soapstoneSvg, tornEdge, bonfireEffects, crestIcon } from './shared.js';
 
@@ -68,6 +68,7 @@ export function renderTutorialNotesMarkup() {
 
 export function landingPage() {
   const activeScene = HERO_SCENES.find((s) => s.id === state.heroScene) || HERO_SCENES[0];
+  const pal = getActiveScenePalette();
   const soundBtn = `<button id="navBonfireSound" class="ds-nav-link !text-base" title="${state.ambienceEnabled ? t('bonfireOn') : t('bonfireOff')}">${state.ambienceEnabled ? '🔊' : '🔇'}</button>`;
   const authNav = !state.user
     ? `${soundBtn}
@@ -169,7 +170,7 @@ export function landingPage() {
         </div>
 
         <div class="absolute bottom-0 inset-x-0 z-20">
-          ${tornEdge('#1f1b17', 'top')}
+          ${tornEdge(pal.papyrus, 'top')}
         </div>
       </section>
 
@@ -204,9 +205,9 @@ export function landingPage() {
         </div>
       </section>
 
-      <!-- Рваный переход обратно в обсидиан -->
-      <div class="bg-[#1f1b17]">
-        ${tornEdge('#0b0d10', 'bottom')}
+      <!-- Рваный переход обратно в фон сцены -->
+      <div style="background-color:${pal.papyrus}">
+        ${tornEdge(pal.background, 'bottom')}
       </div>
 
       <!-- Зигзаг-меню разделов («Путь Странника») -->

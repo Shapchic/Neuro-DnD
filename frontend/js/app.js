@@ -33,8 +33,10 @@ import {
   sendAction,
   sendChatMessage,
   getActiveHero,
+  recordVisitedLocation,
   renderHeroInventoryMarkup,
   renderInitiative,
+  renderLocationMapMarkup,
   renderSceneHistoryMarkup,
   renderChatMessagesMarkup,
   renderDiceResultMarkup,
@@ -50,6 +52,7 @@ import {
   openCheckpointsModal,
   openConfirmModal,
   openPromptModal,
+  openDeathOverlay,
 } from './components/modals.js';
 import { showToast } from './components/toast.js';
 import { sound } from './audio.js';
@@ -273,6 +276,10 @@ async function handleStartCampaign(form) {
     state.heroCurrentHp = null;
     state.currentSceneImage = null;
     state.currentSceneCaption = newCampaign.name;
+    state.visitedLocations = [];
+    state.currentLocationName = '';
+    recordVisitedLocation(newCampaign.name);
+    state.justDied = false;
     state.sceneImages = [];
     state.activeSceneImageId = null;
     state.activeEnemyVisual = null;
@@ -479,6 +486,9 @@ function handleLogout() {
   state.heroCurrentHp = null;
   state.currentSceneImage = null;
   state.currentSceneCaption = '';
+  state.visitedLocations = [];
+  state.currentLocationName = '';
+  state.justDied = false;
   state.sceneImages = [];
   state.activeSceneImageId = null;
   state.activeEnemyVisual = null;
@@ -850,6 +860,10 @@ function bindEvents() {
         },
       ];
     }
+    if (!state.visitedLocations || state.visitedLocations.length === 0) {
+      recordVisitedLocation(state.currentSceneCaption || state.currentRoom?.name || state.currentCampaign?.name || 'Костёр');
+    }
+    state.justDied = false;
     saveCampaignCheckpoint(state.currentCampaign?.id, { isAuto: true });
     sound.playChime();
     go('game');
@@ -936,9 +950,18 @@ function bindEvents() {
     const initHost = qs('#initiativeHost');
     if (initHost) initHost.innerHTML = renderInitiative();
 
+    const mapHost = qs('#locationMapHost');
+    if (mapHost) mapHost.innerHTML = renderLocationMapMarkup();
+
     const cpBadge = qs('#checkpointsCountBadge');
     if (cpBadge && state.currentCampaign?.id) {
       cpBadge.textContent = String(listCampaignCheckpoints(state.currentCampaign.id).length);
+    }
+
+    // Если HP героя упало до 0 — показываем баннер «ВЫ ПОГИБЛИ» с откатом к последнему костру
+    if (state.justDied) {
+      state.justDied = false;
+      triggerDeathOverlay();
     }
 
     // Блокировка ввода на время ожидания ответа Мастера
@@ -1028,7 +1051,7 @@ function bindEvents() {
     updateGamePanels();
   });
 
-  on('openCheckpointsBtn', 'click', () => {
+  const openCheckpointsForActive = () => {
     const campId = state.currentCampaign?.id;
     if (!campId) {
       showToast('Активная кампания не найдена.', 'error');
@@ -1060,7 +1083,47 @@ function bindEvents() {
         if (cpBadge) cpBadge.textContent = String(listCampaignCheckpoints(campId).length);
       },
     });
-  });
+  };
+
+  const triggerDeathOverlay = () => {
+    const hero = getActiveHero();
+    const campId = state.currentCampaign?.id;
+    const cps = campId ? listCampaignCheckpoints(campId) : [];
+    const aliveCp = cps.find((c) => c.heroCurrentHp === null || c.heroCurrentHp > 0) || cps[0] || null;
+    sound.playDeath();
+    openDeathOverlay({
+      heroName: hero?.name || '',
+      canRollback: Boolean(aliveCp),
+      onRollback: () => {
+        if (!campId || !aliveCp) return;
+        const restored = restoreCampaignCheckpoint(campId, aliveCp.id);
+        if (!restored) return;
+        persistCharacters();
+        sound.playConfirm();
+        showToast(`Возвращение к костру: «${restored.label || 'чекпоинт'}».`, 'success');
+        updateGamePanels();
+      },
+      onOpenCheckpoints: cps.length > 0 ? openCheckpointsForActive : null,
+      onStay: () => {},
+    });
+  };
+
+  // Хук предпросмотра/тестирования эффектов (YOU DIED, d20-анимация, карта локаций)
+  if (state.currentPage === 'game' && typeof window !== 'undefined') {
+    window.NeuroFX = {
+      triggerDeathBanner: triggerDeathOverlay,
+      previewDiceRoll: (sides = 20, reason = 'Проверка судьбы') => {
+        sound.playDice();
+        return rollDice(sides, updateGamePanels, true, { sides, reason, dc: 14 });
+      },
+      addLocation: (locName) => {
+        recordVisitedLocation(locName);
+        updateGamePanels();
+      },
+    };
+  }
+
+  on('openCheckpointsBtn', 'click', openCheckpointsForActive);
 
   const gi = qs('#gameInput');
   on('gameSend', 'click', () => {
@@ -1124,6 +1187,7 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       state.heroScene = btn.dataset.heroScene;
       saveScenePreference();
+      applyTheme();
 
       // Точечное обновление активной карточки и фона настроек без перерисовки страницы
       const sceneObj = HERO_SCENES.find((s) => s.id === state.heroScene) || HERO_SCENES[0];

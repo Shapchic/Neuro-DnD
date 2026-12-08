@@ -3,6 +3,7 @@ import { t } from '../i18n.js';
 import {
   renderPlayers,
   renderInitiative,
+  renderLocationMapMarkup,
   renderHeroInventoryMarkup,
   renderSceneHistoryMarkup,
   renderChatMessagesMarkup,
@@ -124,9 +125,10 @@ export function gamePage() {
 
       <!-- 3-колоночный игровой экран -->
       <main class="max-w-[1440px] mx-auto px-3 sm:px-6 py-4 sm:py-5 grid lg:grid-cols-12 gap-5 items-start">
-        <!-- Левая колонка: Герой, Отряд, Инициатива -->
+        <!-- Левая колонка: Герой, Карта пути, Отряд, Инициатива -->
         <aside data-game-panel="hero" class="hidden lg:block lg:col-span-3 space-y-5 order-2 lg:order-1 min-w-0">
           ${heroCard}
+          <div id="locationMapHost">${renderLocationMapMarkup()}</div>
           ${renderPlayers()}
           <div id="initiativeHost">${renderInitiative()}</div>
         </aside>

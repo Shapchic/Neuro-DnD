@@ -328,3 +328,75 @@ export function openSettingsModal(onChange) {
   });
   overlay.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
 }
+
+/**
+ * Полноэкранный баннер «ВЫ ПОГИБЛИ» / «YOU DIED» в духе Dark Souls
+ */
+export function openDeathOverlay({
+  heroName = '',
+  canRollback = false,
+  onRollback,
+  onOpenCheckpoints,
+  onStay,
+} = {}) {
+  const existing = document.getElementById('dsDeathOverlay');
+  if (existing) existing.remove();
+
+  const host = qs('#modals') || document.body;
+  const overlay = document.createElement('div');
+  overlay.id = 'dsDeathOverlay';
+  overlay.className = 'ds-death-overlay';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', t('youDiedTitle'));
+
+  overlay.innerHTML = `
+    <div class="ds-death-band">
+      <div class="ds-death-title">${escapeHtml(t('youDiedTitle'))}</div>
+      ${
+        heroName
+          ? `<div class="ds-death-sub">${escapeHtml(heroName)} ${escapeHtml(t('youDiedSub'))}</div>`
+          : ''
+      }
+    </div>
+    <div class="ds-death-actions">
+      ${
+        canRollback
+          ? `<button type="button" id="deathRollbackBtn" class="btn-ember !px-6">${escapeHtml(t('returnToBonfire'))}</button>`
+          : ''
+      }
+      ${
+        onOpenCheckpoints
+          ? `<button type="button" id="deathCheckpointsBtn" class="btn-iron !px-5">${escapeHtml(t('chooseCheckpoint'))}</button>`
+          : ''
+      }
+      <button type="button" id="deathStayBtn" class="btn-iron !px-5">${escapeHtml(t('remainInScene'))}</button>
+    </div>`;
+
+  const close = () => {
+    overlay.remove();
+    window.removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      close();
+      if (onStay) onStay();
+    }
+  };
+
+  overlay.querySelector('#deathRollbackBtn')?.addEventListener('click', () => {
+    close();
+    if (onRollback) onRollback();
+  });
+  overlay.querySelector('#deathCheckpointsBtn')?.addEventListener('click', () => {
+    close();
+    if (onOpenCheckpoints) onOpenCheckpoints();
+  });
+  overlay.querySelector('#deathStayBtn')?.addEventListener('click', () => {
+    close();
+    if (onStay) onStay();
+  });
+
+  window.addEventListener('keydown', onKey);
+  host.appendChild(overlay);
+}
