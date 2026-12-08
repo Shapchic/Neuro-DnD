@@ -281,7 +281,7 @@ export function settingsPage() {
           <h2 class="font-display text-2xl sm:text-3xl uppercase tracking-[0.16em] text-[#f3ead8]">${t('settings')}</h2>
         </div>
 
-        <!-- Выбор фона костра (2 сцены) -->
+        <!-- Выбор фона костра (4 сцены) -->
         <div class="grimoire-card p-6 sm:p-8 space-y-5">
           <div class="border-b border-[#c88b3a]/20 pb-3">
             <h3 class="font-display text-lg uppercase tracking-[0.16em] text-[#c88b3a]">${t('themeSettings')}</h3>

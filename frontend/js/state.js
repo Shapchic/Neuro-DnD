@@ -58,7 +58,7 @@ export function loadSavedPreferences() {
   const savedSfx = localStorage.getItem('sfxVolume');
 
   if (savedLang === 'ru' || savedLang === 'en') state.language = savedLang;
-  if (savedScene === 'castle' || savedScene === 'shrine') state.heroScene = savedScene;
+  if (['castle', 'shrine', 'majula', 'firelink3'].includes(savedScene)) state.heroScene = savedScene;
   if (savedAmb !== null && !Number.isNaN(Number(savedAmb))) state.ambienceVolume = Number(savedAmb);
   if (savedSfx !== null && !Number.isNaN(Number(savedSfx))) state.sfxVolume = Number(savedSfx);
 }
