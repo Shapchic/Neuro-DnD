@@ -1,4 +1,4 @@
-import { state, saveActiveSession, saveCampaignCheckpoint } from './state.js';
+import { state, saveActiveSession, saveCampaignCheckpoint, buildCheckpointPayload } from './state.js';
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { sound } from './audio.js';
@@ -54,6 +54,10 @@ export function getActiveHero() {
 function persistHeroInventory() {
   const code = state.user?.user_code || 'guest';
   saveCharacters(code, state.characters || []);
+  const activeHero = getActiveHero();
+  if (state.user && activeHero?.id) {
+    api.updateCharacter(activeHero.id, activeHero).catch(() => {});
+  }
 }
 
 const MAX_API_WINDOW = 8;
@@ -362,7 +366,10 @@ export async function rollDice(sides, onUpdate, isPrivate = false, checkContext 
   }
 
   saveActiveSession();
-  saveCampaignCheckpoint();
+  const cp = saveCampaignCheckpoint();
+  if (cp && state.user && state.currentCampaign?.id) {
+    api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(cp)).catch(() => {});
+  }
   onUpdate();
 
   // Даём игроку полсекунды увидеть выпавшую грань перед отправкой Мастеру
@@ -488,7 +495,10 @@ export async function sendAction(text, onUpdate) {
   } finally {
     state.isRolling = false;
     saveActiveSession();
-    saveCampaignCheckpoint();
+    const cp = saveCampaignCheckpoint();
+    if (cp && state.user && state.currentCampaign?.id) {
+      api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(cp)).catch(() => {});
+    }
     onUpdate();
   }
 }

@@ -29,16 +29,21 @@ Your response MUST strictly adhere to the following two-part format:
 - Do not spoil mechanics or future events in the prompts.
 
 ## 5. Structured Metadata (Mandatory)
-At the very end of your entire response, you MUST include a JSON block enclosed in triple backticks. This block is for the game engine and should not contain any narrative text.
-- The JSON object should contain relevant tags about the current state of the game.
-- **Example Keys:** `mood` (e.g., "tense", "mysterious", "combat"), `location` (e.g., "dungeon_corridor", "city_square"), `encounter_possible` (boolean), `action_result` (e.g., "success", "partial_success", "failure"), `new_npc_introduced` (string, name of NPC), `item_found` (string, name of item).
+At the very end of your entire response, you MUST include a JSON block enclosed in triple backticks (` ```json ... ``` `). This block is for the game engine and must not contain extra narrative prose.
 - You do not need to include all keys every time. Only include what is relevant to your last narrative update.
 
-### 5.1. Game Mechanics Integration
-- When a game mechanic is affected (e.g., a player takes damage, finds an item, a status effect is applied), you MUST include this in the structured metadata.
-- **HP Changes:** Use `hp_change`. A negative value means damage, a positive value means healing. e.g., `"hp_change": -5`.
-- **Target:** Always specify the target of the mechanic. For now, you can use the generic `"target": "player"`.
-- **Example for damage:** `{"action_result": "failure", "hp_change": -10, "target": "player"}`
+### 5.1. Supported Metadata Fields
+- **HP changes:** `hp` (absolute HP integer) or `hp_delta` (negative for damage, positive for healing, e.g., `"hp_delta": -5`).
+- **Dice checks:** `roll_sides` (e.g., `20`, `100`, `6`), `roll_reason` (short check description), `roll_dc` (optional integer DC).
+- **Inventory & Abilities (never modify `traits`):**
+  - `inventory_add`: array of strings or `{ "name": "...", "equipped": true/false }`
+  - `inventory_remove`: array of item names
+  - `abilities_add`: array of strings or `{ "name": "..." }`
+  - `abilities_remove`: array of ability names
+- **Combat Initiative:** `initiative`: array of `{ "name": "...", "roll": 17, "is_current": true/false }`, or `null` when combat ends.
+- **World & Journal:** `location` (current location name), `journal` (concise milestone string or array), `enemy_name` (active enemy/NPC name), `enemy_defeated` (`true` when enemy is defeated).
+- **Visual Prompts (optional, only when a new location, enemy, prop, or relic appears):**
+  - `location_image_prompt`, `enemy_image_prompt`, `prop_image_prompt` (concise English visual prompt for scene art).
 
 **Full Example of a valid response:**
 > The heavy oak door creaks open, revealing a dusty library. Shelves overflowing with ancient tomes line the walls, and a single, large desk sits in the center of the room. A faint, sweet smell hangs in the air, like old paper and dried herbs. From a high window, a single beam of moonlight illuminates a small, leather-bound book lying open on the desk. The rest of the room is shrouded in shadows.
@@ -50,9 +55,12 @@ At the very end of your entire response, you MUST include a JSON block enclosed 
 >
 > ```json
 > {
->   "mood": "mysterious",
->   "location": "ancient_library",
->   "item_found": "leather-bound book"
+>   "location": "Ancient Library",
+>   "roll_sides": 20,
+>   "roll_reason": "Arcana Check",
+>   "roll_dc": 12,
+>   "journal": "Entered the dusty library",
+>   "inventory_add": ["Leather-bound Book"]
 > }
 > ```
 

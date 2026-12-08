@@ -3,8 +3,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 
-from server.api import auth, users, rooms, campaigns, dice, ai
-from server.core.config import ROOT_DIR
+from server.api import auth, users, rooms, campaigns, dice, ai, characters, images
+from server.core.config import ROOT_DIR, IMAGES_DIR
 
 # --- App Initialization ---
 app = FastAPI(
@@ -31,6 +31,8 @@ app.include_router(rooms.router, prefix="/api")
 app.include_router(campaigns.router, prefix="/api")
 app.include_router(dice.router, prefix="/api")
 app.include_router(ai.router, prefix="/api")
+app.include_router(characters.router, prefix="/api")
+app.include_router(images.router, prefix="/api")
 
 
 # --- Health Check Endpoint ---
@@ -41,6 +43,10 @@ async def health_check():
 
 
 # --- Static Files Mounting ---
+# Serve generated/cached images under /data/images before the root SPA mount
+IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/data/images", StaticFiles(directory=IMAGES_DIR), name="images")
+
 # This must be placed last, as it will catch all other routes.
 # It serves the frontend application (index.html, css, js).
 frontend_path = ROOT_DIR / "frontend"

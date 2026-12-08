@@ -15,6 +15,7 @@ USERS_DIR = DATA_DIR / "users"
 ROOMS_FILE = DATA_DIR / "rooms.json"
 INDEX_FILE = DATA_DIR / "index.json"
 IMAGES_DIR = DATA_DIR / "images"
+CACHE_DIR = DATA_DIR / "cache"
 
 # Game Logic Prompts
 PROMPTS_DIR = ROOT_DIR / "server" / "game_logic" / "prompts"
@@ -35,6 +36,18 @@ COMFYUI_TIMEOUT = float(os.getenv("COMFYUI_TIMEOUT", "180.0"))
 QWEN_IMAGE_MODEL = os.getenv("QWEN_IMAGE_MODEL", "qwen_image_2.1_turbo_Q4_K_M.gguf")
 QWEN_WORKFLOW_FILE = ROOT_DIR / "qwen_api.json"
 
+# --- Concurrency & GPU Resource Management ---
+MAX_CONCURRENT_TEXT_GENERATIONS = int(os.getenv("MAX_CONCURRENT_TEXT_GENERATIONS", "2"))
+MAX_CONCURRENT_IMAGE_GENERATIONS = int(os.getenv("MAX_CONCURRENT_IMAGE_GENERATIONS", "1"))
+TEXT_QUEUE_TIMEOUT_SECONDS = float(os.getenv("TEXT_QUEUE_TIMEOUT_SECONDS", "30.0"))
+IMAGE_QUEUE_TIMEOUT_SECONDS = float(os.getenv("IMAGE_QUEUE_TIMEOUT_SECONDS", "60.0"))
+
+# --- Image Caching ---
+ENABLE_IMAGE_CACHE = os.getenv("ENABLE_IMAGE_CACHE", "true").lower() in ("true", "1", "yes")
+IMAGE_CACHE_DIR = Path(os.getenv("IMAGE_CACHE_DIR", str(IMAGES_DIR)))
+IMAGE_CACHE_INDEX_FILE = IMAGE_CACHE_DIR / "cache_index.json"
+MAX_IMAGE_CACHE_MB = int(os.getenv("MAX_IMAGE_CACHE_MB", "1024"))
+
 # --- Security ---
 # For simplicity, we're not using a complex signing key, but this is where it would go.
 SECRET_KEY = os.getenv("SECRET_KEY", "a_very_secret_default_key_for_dev")
@@ -44,3 +57,5 @@ PASSWORD_SALT = os.getenv("PASSWORD_SALT", "a_not_so_secret_salt_for_dev_passwor
 DATA_DIR.mkdir(exist_ok=True)
 USERS_DIR.mkdir(exist_ok=True)
 IMAGES_DIR.mkdir(exist_ok=True)
+CACHE_DIR.mkdir(exist_ok=True)
+IMAGE_CACHE_DIR.mkdir(parents=True, exist_ok=True)

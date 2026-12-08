@@ -523,6 +523,36 @@ export function saveCharacters(userCode, list) {
   localStorage.setItem(storageKey(userCode), JSON.stringify((list || []).map(normalizeCharacter)));
 }
 
+export async function fetchAndSyncCharacters(apiClient, userCode) {
+  if (!apiClient || !userCode || userCode === 'guest') {
+    return loadCharacters(userCode);
+  }
+  const serverList = await apiClient.getCharacters();
+  const normalizedServer = Array.isArray(serverList) ? serverList.map(normalizeCharacter) : [];
+  if (normalizedServer.length > 0) {
+    saveCharacters(userCode, normalizedServer);
+    return normalizedServer;
+  }
+
+  // Если на сервере ещё нет героев, но они были в локальном кэше — мигрируем на сервер
+  const localList = loadCharacters(userCode);
+  if (localList.length > 0) {
+    const migrated = [];
+    for (const hero of localList) {
+      try {
+        const created = await apiClient.createCharacter(hero);
+        migrated.push(normalizeCharacter(created));
+      } catch {
+        migrated.push(hero);
+      }
+    }
+    saveCharacters(userCode, migrated);
+    return migrated;
+  }
+
+  return [];
+}
+
 export function computeMaxHp(clsId, vitalityOrStats) {
   const cls = getClassObj(clsId);
   const vit =

@@ -38,16 +38,25 @@ async def get_current_user(user_code: str = Depends(get_current_user_code)) -> U
 async def register_user(request: RegisterRequest):
     """
     Creates a new user account.
-    Validates that the email is not already in use.
+    Validates that both email and username are not already in use.
     """
-    if storage.find_user_by_email(request.email):
+    email = request.email.strip()
+    username = request.username.strip()
+
+    if not username:
+        raise HTTPException(status_code=400, detail="Username cannot be empty")
+
+    if storage.find_user_by_email(email):
         raise HTTPException(status_code=409, detail="Email already registered")
+
+    if storage.find_user_by_username(username):
+        raise HTTPException(status_code=409, detail="Username already taken")
 
     hashed_password = security.hash_password(request.password)
 
     new_user = UserProfile(
-        username=request.username,
-        email=request.email,
+        username=username,
+        email=email,
         hashed_password=hashed_password,
     )
 

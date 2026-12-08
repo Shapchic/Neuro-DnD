@@ -346,6 +346,55 @@ export function deleteCampaignCheckpoint(campaignId) {
   }
 }
 
+export function buildCheckpointPayload(cp) {
+  if (!cp || typeof cp !== 'object') return null;
+  return {
+    id: cp.id || null,
+    label: cp.label || '',
+    is_auto: Boolean(cp.isAuto),
+    snapshot: cp,
+  };
+}
+
+export function mergeServerCheckpoints(campaignId, serverItems) {
+  if (!campaignId || !Array.isArray(serverItems) || serverItems.length === 0) {
+    return listCampaignCheckpoints(campaignId);
+  }
+  try {
+    const userCode = state.user?.user_code || storage.getUserCode() || 'guest';
+    const all = readAllCheckpoints(userCode);
+    const localList = normalizeCheckpointList(all[String(campaignId)]);
+    const byId = new Map();
+
+    localList.forEach((cp) => {
+      if (cp && cp.id) byId.set(cp.id, cp);
+    });
+
+    serverItems.forEach((srv) => {
+      if (!srv || !srv.id) return;
+      const snap = srv.snapshot && typeof srv.snapshot === 'object' ? srv.snapshot : null;
+      const merged = snap
+        ? { ...snap, id: srv.id, label: srv.label || snap.label, isAuto: Boolean(srv.is_auto), savedAt: snap.savedAt || srv.saved_at }
+        : null;
+      if (merged) {
+        const existing = byId.get(srv.id);
+        if (!existing || new Date(merged.savedAt || 0) >= new Date(existing.savedAt || 0)) {
+          byId.set(srv.id, merged);
+        }
+      }
+    });
+
+    const sorted = Array.from(byId.values())
+      .toSorted((a, b) => new Date(b.savedAt || 0) - new Date(a.savedAt || 0))
+      .slice(0, 12);
+    all[String(campaignId)] = sorted;
+    writeAllCheckpoints(userCode, all);
+    return sorted;
+  } catch {
+    return listCampaignCheckpoints(campaignId);
+  }
+}
+
 export const SCENE_PALETTES = {
   // Оригинальная палитра Грозовой крепости (не трогаем!)
   castle: {
