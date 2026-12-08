@@ -1,14 +1,19 @@
+import copy
 import json
 import uuid
 import os
 import tempfile
 import asyncio
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Callable
 import filelock
 
 from server.core import config
+from server.core.fs_utils import atomic_replace, get_path_lock
 from server.core.models import UserProfile
+
+_get_path_lock = get_path_lock
+
 
 # --- Path Helpers ---
 
@@ -16,10 +21,8 @@ from server.core.models import UserProfile
 def get_user_dir(user_code: str) -> Optional[Path]:
     """Returns the directory path for a given user. Returns None if invalid."""
     try:
-        # Validate that user_code is a valid UUID format to prevent directory traversal
         uuid.UUID(user_code)
-        user_dir = config.USERS_DIR / f"user_{user_code}"
-        return user_dir
+        return config.USERS_DIR / f"user_{user_code}"
     except ValueError:
         return None
 
@@ -71,12 +74,35 @@ def get_campaign_checkpoints_dir(user_code: str, campaign_id: str) -> Optional[P
         return None
 
 
-# --- Generic Read/Write with Locking and Atomic Updates ---
+# --- Generic Read/Write/Update with Locking and Atomic Updates ---
+
+
+def _write_json_unlocked(file_path: Path, data: Any) -> None:
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_fd, tmp_path = tempfile.mkstemp(
+        dir=file_path.parent,
+        prefix=f".{file_path.stem}_",
+        suffix=".tmp",
+        text=True,
+    )
+    try:
+        with open(tmp_fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2, default=str, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        atomic_replace(tmp_path, file_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
 
 
 def read_json(file_path: Path) -> Optional[Any]:
     """
-    Reads a JSON file with file locking and returns its content.
+    Reads a JSON file with thread + file locking and returns its content.
     Returns None if file doesn't exist or is corrupted.
     """
     file_path = Path(file_path)
@@ -84,51 +110,74 @@ def read_json(file_path: Path) -> Optional[Any]:
         return None
 
     lock_path = file_path.with_suffix('.lock')
-    lock = filelock.FileLock(str(lock_path), timeout=10.0)
+    file_lock = filelock.FileLock(str(lock_path), timeout=10.0)
+    thread_lock = _get_path_lock(file_path)
 
     try:
-        with lock:
-            if not file_path.exists():
-                return None
-            with open(file_path, 'r', encoding='utf-8') as f:
-                return json.load(f)
+        with thread_lock:
+            with file_lock:
+                if not file_path.exists():
+                    return None
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    return json.load(f)
     except (json.JSONDecodeError, OSError, filelock.Timeout):
         return None
 
 
 def write_json(file_path: Path, data: Any):
     """
-    Writes data to a JSON file atomically using a temporary file and file locking
+    Writes data to a JSON file atomically using a temporary file and thread + file locking
     to prevent race conditions and file corruption on crash.
     """
     file_path = Path(file_path)
     file_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = file_path.with_suffix('.lock')
-    lock = filelock.FileLock(str(lock_path), timeout=10.0)
+    file_lock = filelock.FileLock(str(lock_path), timeout=10.0)
+    thread_lock = _get_path_lock(file_path)
 
-    with lock:
-        tmp_fd, tmp_path = tempfile.mkstemp(
-            dir=file_path.parent,
-            prefix=f".{file_path.stem}_",
-            suffix=".tmp",
-            text=True,
-        )
-        try:
-            with open(tmp_fd, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2, default=str, ensure_ascii=False)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, file_path)
-        except Exception:
-            if os.path.exists(tmp_path):
+    with thread_lock:
+        with file_lock:
+            _write_json_unlocked(file_path, data)
+
+
+def update_json(
+    file_path: Path,
+    updater: Callable[[Any], Any],
+    default_factory: Optional[Callable[[], Any]] = None,
+) -> Any:
+    """
+    Atomically executes read -> updater(current) -> atomic write under a single
+    thread lock and FileLock, preventing Lost Update race conditions.
+    """
+    file_path = Path(file_path)
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = file_path.with_suffix('.lock')
+    file_lock = filelock.FileLock(str(lock_path), timeout=10.0)
+    thread_lock = _get_path_lock(file_path)
+
+    with thread_lock:
+        with file_lock:
+            current = None
+            if file_path.exists():
                 try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-            raise
+                    with open(file_path, 'r', encoding='utf-8') as f:
+                        current = json.load(f)
+                except (json.JSONDecodeError, OSError):
+                    current = None
+
+            if current is None and default_factory is not None:
+                current = default_factory()
+
+            updated = updater(copy.deepcopy(current))
+            _write_json_unlocked(file_path, updated)
+            return updated
 
 
 # --- Asynchronous Non-Blocking Wrappers ---
+
+
+async def path_exists_async(file_path: Path) -> bool:
+    return await asyncio.to_thread(Path(file_path).exists)
 
 
 async def read_json_async(file_path: Path) -> Optional[Any]:
@@ -137,6 +186,14 @@ async def read_json_async(file_path: Path) -> Optional[Any]:
 
 async def write_json_async(file_path: Path, data: Any) -> None:
     await asyncio.to_thread(write_json, file_path, data)
+
+
+async def update_json_async(
+    file_path: Path,
+    updater: Callable[[Any], Any],
+    default_factory: Optional[Callable[[], Any]] = None,
+) -> Any:
+    return await asyncio.to_thread(update_json, file_path, updater, default_factory)
 
 
 # --- User Management ---
@@ -183,13 +240,11 @@ def find_user_by_username(username: str, exclude_user_code: Optional[str] = None
         checked_codes.add(user_code)
         stored_name = str(meta.get("username", "")).strip().lower()
         profile_path = get_user_profile_file(user_code)
-        if stored_name == target:
-            if profile_path:
-                profile_data = read_json(profile_path)
-                if profile_data:
-                    return UserProfile(**profile_data)
+        if stored_name == target and profile_path:
+            profile_data = read_json(profile_path)
+            if profile_data:
+                return UserProfile(**profile_data)
 
-    # Fallback check for profiles not listed in index
     if config.USERS_DIR.exists():
         for user_dir in config.USERS_DIR.iterdir():
             if not user_dir.is_dir() or not user_dir.name.startswith("user_"):
@@ -204,33 +259,41 @@ def find_user_by_username(username: str, exclude_user_code: Optional[str] = None
     return None
 
 
+async def find_user_by_username_async(
+    username: str,
+    exclude_user_code: Optional[str] = None,
+) -> Optional[UserProfile]:
+    return await asyncio.to_thread(find_user_by_username, username, exclude_user_code)
+
+
 def add_user_to_index(user_profile: UserProfile):
-    """Adds or updates a user's email, code, and username in the global index."""
-    index = read_json(config.INDEX_FILE) or {"users": {}, "campaigns": {}}
-    users_map = index.setdefault("users", {})
-    # Remove any stale entries for the same user_code (e.g. email/username changes)
-    stale_keys = [
-        k for k, v in users_map.items()
-        if isinstance(v, dict) and v.get("user_code") == user_profile.user_code and k != user_profile.email
-    ]
-    for k in stale_keys:
-        del users_map[k]
-    users_map[user_profile.email] = {
-        "user_code": user_profile.user_code,
-        "username": user_profile.username,
-    }
-    write_json(config.INDEX_FILE, index)
+    """Atomically adds or updates a user's email, code, and username in the global index."""
+    def _updater(index: Dict[str, Any]) -> Dict[str, Any]:
+        users_map = index.setdefault("users", {})
+        stale_keys = [
+            k for k, v in users_map.items()
+            if isinstance(v, dict) and v.get("user_code") == user_profile.user_code and k != user_profile.email
+        ]
+        for k in stale_keys:
+            del users_map[k]
+        users_map[user_profile.email] = {
+            "user_code": user_profile.user_code,
+            "username": user_profile.username,
+        }
+        return index
+
+    update_json(config.INDEX_FILE, _updater, default_factory=lambda: {"users": {}, "campaigns": {}})
 
 
 async def add_user_to_index_async(user_profile: UserProfile) -> None:
     await asyncio.to_thread(add_user_to_index, user_profile)
 
 
-# --- Room Management ---
+# --- Room Management (Disk helpers + In-Memory Store) ---
 
 
 def get_all_rooms() -> List[Dict]:
-    """Reads the list of all rooms."""
+    """Reads the list of all rooms from disk."""
     return read_json(config.ROOMS_FILE) or []
 
 
@@ -239,9 +302,137 @@ async def get_all_rooms_async() -> List[Dict]:
 
 
 def write_all_rooms(rooms: List[Dict]):
-    """Writes the list of all rooms."""
+    """Writes the list of all rooms to disk."""
     write_json(config.ROOMS_FILE, rooms)
 
 
 async def write_all_rooms_async(rooms: List[Dict]) -> None:
     await asyncio.to_thread(write_all_rooms, rooms)
+
+
+class InMemoryRoomStore:
+    """
+    In-memory store for high-frequency multiplayer room lobby state (polling, ready status, chat).
+    Protected by loop-aware asyncio.Lock with coalesced deferred disk persistence.
+    """
+
+    def __init__(self, flush_delay: float = 1.5):
+        self.flush_delay = flush_delay
+        self._rooms: Optional[List[Dict[str, Any]]] = None
+        self._loaded_path: Optional[Path] = None
+        self._dirty: bool = False
+        self._dirty_path: Optional[Path] = None
+        self._locks: Dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+        self._flush_tasks: Dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
+
+    def _get_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        lock = self._locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[loop] = lock
+        return lock
+
+    def _sync_path_unlocked(self) -> Path:
+        current_path = Path(config.ROOMS_FILE).resolve()
+        if self._loaded_path != current_path:
+            # Target file changed (e.g. pytest monkeypatching config.ROOMS_FILE)
+            for task in list(self._flush_tasks.values()):
+                if not task.done():
+                    task.cancel()
+            self._flush_tasks.clear()
+            self._rooms = None
+            self._dirty = False
+            self._dirty_path = None
+            self._loaded_path = current_path
+        return current_path
+
+    async def _ensure_loaded_unlocked(self) -> List[Dict[str, Any]]:
+        target_path = self._sync_path_unlocked()
+        if self._rooms is None:
+            loaded = await read_json_async(target_path)
+            self._rooms = copy.deepcopy(loaded) if isinstance(loaded, list) else []
+        return self._rooms
+
+    def _schedule_flush_unlocked(self) -> None:
+        loop = asyncio.get_running_loop()
+        existing = self._flush_tasks.get(loop)
+        if existing and not existing.done():
+            existing.cancel()
+
+        async def _delayed():
+            try:
+                await asyncio.sleep(self.flush_delay)
+                await self.flush()
+            except asyncio.CancelledError:
+                pass
+
+        self._flush_tasks[loop] = loop.create_task(_delayed())
+
+    async def list_rooms(self) -> List[Dict[str, Any]]:
+        async with self._get_lock():
+            rooms = await self._ensure_loaded_unlocked()
+            return copy.deepcopy(rooms)
+
+    async def get_room(self, room_code: str) -> Optional[Dict[str, Any]]:
+        target_code = room_code.strip().upper()
+        async with self._get_lock():
+            rooms = await self._ensure_loaded_unlocked()
+            found = next((r for r in rooms if str(r.get("room_code", "")).upper() == target_code), None)
+            return copy.deepcopy(found) if found is not None else None
+
+    async def mutate(
+        self,
+        mutator: Callable[[List[Dict[str, Any]]], Any],
+        flush_immediately: bool = False,
+    ) -> Any:
+        """
+        Executes mutator(rooms) atomically under the room store lock.
+        Schedules a debounced background flush to disk (or flushes immediately if requested).
+        """
+        async with self._get_lock():
+            rooms = await self._ensure_loaded_unlocked()
+            working_copy = copy.deepcopy(rooms)
+            result = mutator(working_copy)
+            self._rooms = working_copy
+            self._dirty = True
+            self._dirty_path = Path(config.ROOMS_FILE).resolve()
+
+            if flush_immediately:
+                await self._flush_unlocked()
+            else:
+                self._schedule_flush_unlocked()
+
+            return copy.deepcopy(result)
+
+    async def _flush_unlocked(self) -> bool:
+        if not self._dirty or self._rooms is None:
+            return False
+        target_path = self._dirty_path or Path(config.ROOMS_FILE).resolve()
+        snapshot = copy.deepcopy(self._rooms)
+        await write_json_async(target_path, snapshot)
+        self._dirty = False
+        return True
+
+    async def flush(self) -> bool:
+        """Forces an immediate write of pending in-memory room state to disk."""
+        async with self._get_lock():
+            # Ensure path sync only resets if config changed; do not drop dirty data for current path
+            current_path = Path(config.ROOMS_FILE).resolve()
+            if self._loaded_path != current_path and not self._dirty:
+                return False
+            return await self._flush_unlocked()
+
+    def reset(self) -> None:
+        """Clears in-memory cache (mainly for testing)."""
+        for task in list(self._flush_tasks.values()):
+            if not task.done():
+                task.cancel()
+        self._flush_tasks.clear()
+        self._rooms = None
+        self._loaded_path = None
+        self._dirty = False
+        self._dirty_path = None
+
+
+room_store = InMemoryRoomStore()

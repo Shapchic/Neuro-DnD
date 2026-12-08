@@ -1,5 +1,6 @@
 import re
 import json
+import asyncio
 from typing import Optional, Dict, Any, AsyncGenerator
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -175,9 +176,12 @@ async def get_ai_completion(
     campaign_details = await get_campaign_details(request.campaign_id, user_code)
     user_settings = await get_user_settings(user_code)
 
-    try:
+    def _read_prompt() -> str:
         with open(config.SYSTEM_PROMPT_FILE, 'r', encoding='utf-8') as f:
-            system_prompt = f.read()
+            return f.read()
+
+    try:
+        system_prompt = await asyncio.to_thread(_read_prompt)
     except FileNotFoundError:
         raise HTTPException(status_code=500, detail="System prompt file not found.")
 

@@ -86,7 +86,8 @@ async def generate_cached_image_asset(
     neg = negative_prompt if negative_prompt is not None else DEFAULT_NEGATIVE_PROMPT
     effective_seed = seed if seed is not None else 0
 
-    cached = image_cache.get_cached_image(
+    cached = await asyncio.to_thread(
+        image_cache.get_cached_image,
         prompt=prompt,
         negative_prompt=neg,
         seed=effective_seed,
@@ -100,7 +101,8 @@ async def generate_cached_image_asset(
 
     async with gpu_limiter.acquire_image_slot(timeout=queue_timeout):
         # Re-check cache after waiting in queue in case identical prompt finished first
-        cached_after_wait = image_cache.get_cached_image(
+        cached_after_wait = await asyncio.to_thread(
+            image_cache.get_cached_image,
             prompt=prompt,
             negative_prompt=neg,
             seed=effective_seed,
