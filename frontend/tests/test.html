@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <title>Neuro D&amp;D — Frontend Unit Tests</title>
+  <style>
+    body { background: #0b0d10; color: #e2d9c8; font-family: ui-monospace, monospace; padding: 24px; max-width: 860px; margin: 0 auto; }
+    h1 { color: #c88b3a; font-size: 1.25rem; margin-bottom: 16px; }
+    .pass { color: #7dd387; }
+    .fail { color: #f28b82; }
+    .row { padding: 6px 10px; border-bottom: 1px solid rgba(200,139,58,0.18); }
+    #summary { margin-top: 16px; padding: 12px; border: 1px solid rgba(200,139,58,0.4); background: #13161c; }
+  </style>
+</head>
+<body>
+  <h1>Neuro D&amp;D — Client Unit Tests</h1>
+  <div id="results"></div>
+  <div id="summary">Running...</div>
+
+  <script type="module">
+    import {
+      CLASSES,
+      RACES,
+      BONUS_STAT_POINTS,
+      createEmptyDraft,
+      autoAllocateStats,
+      getUsedBonusPoints,
+      getRemainingBonusPoints,
+      normalizeCharacter,
+      getCharacterCardSlots,
+      computeMaxHp,
+    } from '../js/characters.js';
+    import {
+      validateUsernameValue,
+      validateEmailValue,
+      getPasswordStrength,
+    } from '../js/validation.js';
+    import { normalizeImageSource } from '../js/image_display.js';
+    import {
+      state,
+      saveCampaignCheckpoint,
+      listCampaignCheckpoints,
+      restoreCampaignCheckpoint,
+      deleteCampaignCheckpoint,
+    } from '../js/state.js';
+
+    const out = document.getElementById('results');
+    let passed = 0;
+    let failed = 0;
+
+    function test(name, fn) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      try {
+        fn();
+        passed += 1;
+        row.innerHTML = `<span class="pass">[PASS]</span> ${name}`;
+      } catch (err) {
+        failed += 1;
+        row.innerHTML = `<span class="fail">[FAIL]</span> ${name} — ${err.message}`;
+      }
+      out.appendChild(row);
+    }
+
+    function assert(cond, msg) {
+      if (!cond) throw new Error(msg || 'Assertion failed');
+    }
+
+    test('DS1 roster contains 10 classes and 6 races', () => {
+      assert(CLASSES.length === 10, `Expected 10 classes, got ${CLASSES.length}`);
+      assert(RACES.length === 6, `Expected 6 races, got ${RACES.length}`);
+    });
+
+    test('autoAllocateStats spends exactly BONUS_STAT_POINTS for every class', () => {
+      CLASSES.forEach((cls) => {
+        const alloc = autoAllocateStats(cls.id);
+        const used = getUsedBonusPoints(alloc, cls.id);
+        const rem = getRemainingBonusPoints(alloc, cls.id);
+        assert(used === BONUS_STAT_POINTS, `${cls.id}: used=${used}`);
+        assert(rem === 0, `${cls.id}: rem=${rem}`);
+      });
+    });
+
+    test('legacy pre-DS1 character migrates cleanly without mismatched abilities', () => {
+      const legacy = {
+        id: 'old_1',
+        name: 'OldKnight',
+        race: 'human',
+        classId: 'sorcerer',
+        stats: { strength: 15, constitution: 14 },
+        abilities: ['Парирование'],
+      };
+      const norm = normalizeCharacter(legacy);
+      assert(norm.schemaVersion === 2, 'schemaVersion should upgrade to 2');
+      assert(norm.abilities[0].name === 'Стрела души', `Got ${norm.abilities[0].name}`);
+      assert(norm.abilities[0].image.endsWith('ability_sorcerer.webp'), 'Should map sorcerer art');
+    });
+
+    test('getCharacterCardSlots returns 4 slots with WebP art', () => {
+      const draft = createEmptyDraft('pyromancer', 'hollow');
+      const slots = getCharacterCardSlots(draft);
+      assert(slots.length === 4, 'Expected 4 slots');
+      assert(slots.every((s) => s.image.endsWith('.webp')), 'All default slots must be WebP');
+      assert(computeMaxHp('knight', { vitality: 14 }) > computeMaxHp('sorcerer', { vitality: 8 }), 'HP scaling');
+    });
+
+    test('validation checks username, email, and password strength', () => {
+      assert(validateUsernameValue('Siegward_77', { checkTaken: false }).ok, 'Valid username');
+      assert(!validateUsernameValue('ab', { checkTaken: false }).ok, 'Short username rejected');
+      assert(validateEmailValue('hero@lordran.org').ok, 'Valid email');
+      assert(!validateEmailValue('bad-email').ok, 'Invalid email rejected');
+      assert(getPasswordStrength('Abcd1234!').score === 4, 'Strong password score');
+    });
+
+    test('normalizeImageSource supports URLs, paths, and raw base64', () => {
+      assert(normalizeImageSource('https://example.com/a.webp') === 'https://example.com/a.webp', 'HTTPS URL');
+      assert(normalizeImageSource('/data/images/orc.png') === '/data/images/orc.png', 'Relative path');
+      const b64 = 'iVBOR' + 'A'.repeat(90);
+      assert(normalizeImageSource(b64).startsWith('data:image/png;base64,'), 'Raw PNG base64');
+    });
+
+    test('checkpoint save, list, rollback, and cleanup work cleanly', () => {
+      const testCampId = '__unit_test_camp__';
+      deleteCampaignCheckpoint(testCampId);
+      state.sceneHistory = [{ role: 'user', content: 'Шаг 1' }];
+      state.heroCurrentHp = 22;
+      const cp1 = saveCampaignCheckpoint(testCampId, { isAuto: false, label: 'Точка 1' });
+      state.sceneHistory.push({ role: 'assistant', content: 'Шаг 2' });
+      state.heroCurrentHp = 10;
+      saveCampaignCheckpoint(testCampId, { isAuto: false, label: 'Точка 2' });
+
+      const list = listCampaignCheckpoints(testCampId);
+      assert(list.length === 2, `Expected 2 checkpoints, got ${list.length}`);
+
+      const restored = restoreCampaignCheckpoint(testCampId, cp1.id);
+      assert(restored && state.heroCurrentHp === 22, 'HP rolled back to 22');
+      assert(state.sceneHistory.length === 1, 'Scene history rolled back to 1 entry');
+      deleteCampaignCheckpoint(testCampId);
+    });
+
+    document.getElementById('summary').innerHTML =
+      `Completed: <strong class="pass">${passed} passed</strong>, <strong class="${failed ? 'fail' : 'pass'}">${failed} failed</strong>`;
+  </script>
+</body>
+</html>

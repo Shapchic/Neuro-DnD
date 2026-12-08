@@ -45,9 +45,22 @@ import {
   bindSceneImageEvents,
   updateSceneImageHost,
 } from './image_display.js';
-import { openSettingsModal, openCheckpointsModal } from './components/modals.js';
+import {
+  openSettingsModal,
+  openCheckpointsModal,
+  openConfirmModal,
+  openPromptModal,
+} from './components/modals.js';
 import { showToast } from './components/toast.js';
 import { sound } from './audio.js';
+import { setupGlobalUiSounds } from './sound_bindings.js';
+import {
+  rememberUsername,
+  validateUsernameValue,
+  validateEmailValue,
+  getPasswordStrength,
+  setFieldFeedback,
+} from './validation.js';
 import {
   computeMaxHp,
   loadCharacters,
@@ -320,10 +333,16 @@ function handleSaveCharacter() {
   go(targetPage);
 }
 
-function handleDeleteCharacter(charId) {
+async function handleDeleteCharacter(charId) {
   const target = state.characters.find((c) => c.id === charId);
   if (!target) return;
-  if (!confirm(`Удалить персонажа «${target.name}»?`)) return;
+  const ok = await openConfirmModal({
+    title: t('deleteHero'),
+    message: `Удалить персонажа «${target.name}»? Это действие нельзя отменить.`,
+    confirmLabel: t('deleteHero'),
+    danger: true,
+  });
+  if (!ok) return;
 
   state.characters = state.characters.filter((c) => c.id !== charId);
   if (state.selectedCharacterId === charId) {
@@ -349,70 +368,6 @@ async function handleLogin(form) {
     go('landing');
   } catch (error) {
     showToast(`${t('error')}: ${error.message}`, 'error');
-  }
-}
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/;
-const USERNAME_RE = /^[a-zA-Zа-яА-ЯёЁ0-9_-]{3,24}$/;
-
-function getKnownUsernames() {
-  try {
-    const raw = localStorage.getItem('neuro_dnd_known_usernames');
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
-
-function rememberUsername(username) {
-  const list = getKnownUsernames();
-  const low = username.toLowerCase();
-  if (!list.includes(low)) {
-    list.push(low);
-    localStorage.setItem('neuro_dnd_known_usernames', JSON.stringify(list));
-  }
-}
-
-function validateUsernameValue(raw) {
-  const val = raw.trim();
-  if (!val) return { ok: false, msg: 'Введите никнейм.' };
-  if (val.length < 3) return { ok: false, msg: 'Минимум 3 символа.' };
-  if (val.length > 24) return { ok: false, msg: 'Максимум 24 символа.' };
-  if (!USERNAME_RE.test(val)) return { ok: false, msg: 'Только буквы, цифры, «_» и «-» (без пробелов).' };
-  if (getKnownUsernames().includes(val.toLowerCase())) {
-    return { ok: false, msg: 'Этот никнейм уже занят.' };
-  }
-  return { ok: true, msg: 'Никнейм свободен и подходит.' };
-}
-
-function validateEmailValue(raw) {
-  const val = raw.trim();
-  if (!val) return { ok: false, msg: 'Введите адрес электронной почты.' };
-  if (!EMAIL_RE.test(val)) return { ok: false, msg: 'Некорректный формат email (пример: hero@mail.ru).' };
-  return { ok: true, msg: 'Корректный формат почты.' };
-}
-
-function getPasswordStrength(pwd) {
-  if (!pwd) return { score: 0, label: 'Минимум 6 символов (лучше с цифрами и заглавными)', color: 'transparent', pct: 0 };
-  if (pwd.length < 6) return { score: 1, label: 'Слишком короткий пароль (минимум 6 символов)', color: '#c44545', pct: 25 };
-  let score = 1;
-  if (pwd.length >= 8) score += 1;
-  if (/[A-ZА-ЯЁ]/.test(pwd) && /[a-zа-яё]/.test(pwd)) score += 1;
-  if (/\d/.test(pwd)) score += 1;
-  if (/[^a-zA-Zа-яА-ЯёЁ0-9]/.test(pwd)) score += 1;
-  if (score <= 2) return { score: 2, label: 'Слабый пароль — добавь цифры или заглавные буквы', color: '#c44545', pct: 40 };
-  if (score === 3) return { score: 3, label: 'Средний пароль', color: '#c88b3a', pct: 70 };
-  return { score: 4, label: 'Надёжный пароль', color: '#6e9e6e', pct: 100 };
-}
-
-function setFieldFeedback(inputEl, hintEl, ok, msg) {
-  if (inputEl) {
-    inputEl.classList.toggle('ds-input--valid', ok);
-    inputEl.classList.toggle('ds-input--invalid', !ok);
-  }
-  if (hintEl) {
-    hintEl.textContent = msg;
-    hintEl.className = `field-hint ${ok ? 'field-hint--ok' : 'field-hint--err'}`;
   }
 }
 
@@ -500,26 +455,42 @@ function handleLogout() {
 }
 
 async function handleChangeAvatar() {
-  const newAvatarUrl = prompt('Введите URL нового аватара:');
+  const newAvatarUrl = await openPromptModal({
+    title: t('changeAvatar'),
+    label: t('portraitUrl'),
+    initialValue: state.user?.avatar_url || '',
+    placeholder: 'https://...',
+    inputType: 'url',
+  });
   if (!newAvatarUrl || !newAvatarUrl.trim()) return;
 
   try {
     state.user = await api.updateAvatar(newAvatarUrl.trim());
     showToast('Аватар обновлён.', 'success');
-    render();
+    render(false);
   } catch (error) {
     showToast(`${t('error')}: ${error.message}`, 'error');
   }
 }
 
 async function handleChangeUsername() {
-  const newUsername = prompt('Введите новый ник:', state.user?.username || '');
+  const newUsername = await openPromptModal({
+    title: t('changeUsername'),
+    label: t('username'),
+    initialValue: state.user?.username || '',
+    placeholder: 'Siegward_77',
+  });
   if (!newUsername || !newUsername.trim()) return;
+  const check = validateUsernameValue(newUsername, { checkTaken: false });
+  if (!check.ok) {
+    showToast(check.msg, 'error');
+    return;
+  }
 
   try {
     state.user = await api.updateProfile(newUsername.trim());
-    showToast('Имя героя обновлено.', 'success');
-    render();
+    showToast('Никнейм обновлён.', 'success');
+    render(false);
   } catch (error) {
     showToast(`${t('error')}: ${error.message}`, 'error');
   }
@@ -564,13 +535,22 @@ async function handleSelectCampaign(campaignId, checkpointId = null) {
 }
 
 async function handleDeleteCampaign(campaignId) {
-  if (!confirm('Удалить выбранную кампанию?')) return;
+  const target = (state.campaigns || []).find((c) => String(c.id) === String(campaignId));
+  const ok = await openConfirmModal({
+    title: 'Удалить кампанию',
+    message: target
+      ? `Удалить кампанию «${target.name}» и все её чекпоинты?`
+      : 'Удалить выбранную кампанию?',
+    confirmLabel: 'Удалить',
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api.deleteCampaign(campaignId);
     deleteCampaignCheckpoint(campaignId);
     state.campaigns = await api.getCampaigns();
     showToast('Кампания удалена.', 'info');
-    render();
+    render(false);
   } catch (error) {
     showToast(`${t('error')}: ${error.message}`, 'error');
   }
@@ -1490,118 +1470,18 @@ export function render(animate = false) {
   initScrollReveal();
 }
 
-function setupGlobalUiSounds() {
-  const INTERACTIVE_SEL = [
-    'button:not(:disabled)',
-    'a[href]',
-    '.soapstone-card',
-    '.hero-roster-card',
-    '.art-frame',
-    'label.cursor-pointer',
-    'input[type="range"]',
-  ].join(', ');
-
-  const BACK_SEL = [
-    '#back',
-    '#leave',
-    '#backToLobby',
-    '#cancelCharacter',
-    '#cancelCharacterBottom',
-    '#logoutBtn',
-    '[data-close]',
-    '[data-action="delete-campaign"]',
-    '[data-char-delete]',
-    '[data-inv-remove]',
-    '[data-draft-remove-inv]',
-    '[data-draft-remove-trait]',
-    '[data-draft-remove-ability]',
-    '.lightbox-close',
-  ].join(', ');
-
-  const SELECT_SEL = [
-    '.soapstone-card',
-    '.hero-roster-card',
-    '[data-hero-scene]',
-    '[data-plot-tpl]',
-    '[data-quick]',
-    '[data-modal-scene]',
-    '[data-note-vote]',
-    '[data-inv-toggle]',
-    '.btn-ember',
-  ].join(', ');
-
-  const CUSTOM_SFX_IDS = new Set([
-    'testSfxBtn',
-    'startGame',
-    'saveCheckpointBtn',
-    'rollPendingCheckBtn',
-    'autoAllocateStatsBtn',
-    'resetStatsBtn',
-  ]);
-
-  let lastHovered = null;
-
-  // Разблокируем аудиоконтекст на первом же пользовательском действии
-  const unlockOnce = () => {
-    sound.unlock();
-  };
-  document.addEventListener('pointerdown', unlockOnce, { passive: true });
-  document.addEventListener('keydown', unlockOnce, { passive: true });
-
-  // Тихий фортепианный отклик при наведении на любой интерактивный элемент
-  document.addEventListener(
-    'pointerover',
-    (e) => {
-      if (e.pointerType && e.pointerType !== 'mouse') return;
-      const target = e.target instanceof Element ? e.target.closest(INTERACTIVE_SEL) : null;
-      if (!target) {
-        lastHovered = null;
-        return;
-      }
-      if (target === lastHovered) return;
-      lastHovered = target;
-      sound.playHover();
-    },
-    { passive: true }
-  );
-
-  // Отклик на нажатие по всему сайту с учётом роли кнопки
-  document.addEventListener('click', (e) => {
-    const target = e.target instanceof Element ? e.target.closest(INTERACTIVE_SEL) : null;
-    if (!target) return;
-    if (target.id && CUSTOM_SFX_IDS.has(target.id)) return;
-    if (target.matches('input[type="range"]')) return;
-
-    if (target.matches(BACK_SEL)) {
-      sound.playBack();
-      return;
-    }
-    if (target.id === 'saveCharacterBtn' || target.matches('button[type="submit"]')) {
-      sound.playConfirm();
-      return;
-    }
-    if (target.matches(SELECT_SEL)) {
-      sound.playSelect();
-      return;
-    }
-    sound.playClick();
-  });
-
-  // Выбор пунктов в выпадающих списках и радио-переключателях
-  document.addEventListener('change', (e) => {
-    const target = e.target;
-    if (!(target instanceof Element)) return;
-    if (target.matches('select, input[type="radio"], input[type="checkbox"]')) {
-      sound.playSelect();
-    }
-  });
-}
-
 async function init() {
   loadSavedPreferences();
   loadActiveSession();
   sound.setVolumes(state.ambienceVolume, state.sfxVolume);
   setupGlobalUiSounds();
+
+  api.setUnauthorizedHandler(() => {
+    if (state.user) {
+      handleLogout();
+      go('login');
+    }
+  });
 
   const userCode = storage.getUserCode();
   if (userCode) {

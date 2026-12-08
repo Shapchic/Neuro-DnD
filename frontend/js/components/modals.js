@@ -19,10 +19,157 @@ function qs(sel, root = document) {
   return root.querySelector(sel);
 }
 
-export function openCheckpointsModal(campaignId, { campaignName = '', canCreate = false, onCreate, onRollback, onListChange } = {}) {
+// Общая обёртка доступного модального окна (aria-modal, Escape, возврат фокуса)
+function mountDialog(ariaLabel) {
   const host = qs('#modals') || document.body;
+  const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
   const overlay = document.createElement('div');
   overlay.className = 'fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', ariaLabel);
+
+  let closed = false;
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') close();
+  };
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    overlay.remove();
+    window.removeEventListener('keydown', onKeyDown);
+    prevFocus?.focus?.();
+  };
+
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) close();
+  });
+
+  window.addEventListener('keydown', onKeyDown);
+  host.appendChild(overlay);
+  return { overlay, close };
+}
+
+/**
+ * Тематический диалог подтверждения вместо системного confirm()
+ * @returns {Promise<boolean>}
+ */
+export function openConfirmModal({
+  title = 'Подтверждение',
+  message = '',
+  confirmLabel = t('apply'),
+  cancelLabel = t('cancel'),
+  danger = false,
+} = {}) {
+  return new Promise((resolve) => {
+    const { overlay, close } = mountDialog(title);
+    const finish = (val) => {
+      close();
+      resolve(val);
+    };
+
+    overlay.innerHTML = `
+      <div class="grimoire-card p-6 sm:p-7 max-w-md w-full space-y-5">
+        <div class="flex items-start justify-between gap-3 border-b border-[#c88b3a]/25 pb-3">
+          <h3 class="font-display text-lg sm:text-xl uppercase tracking-wider text-[#f3ead8]">${escapeHtml(title)}</h3>
+          <button type="button" data-close class="text-[#9c9484] hover:text-white text-2xl leading-none px-1" aria-label="${escapeHtml(cancelLabel)}">&times;</button>
+        </div>
+        ${message ? `<p class="font-lore text-lg text-[#d8cfc0] leading-relaxed">${escapeHtml(message)}</p>` : ''}
+        <div class="flex items-center justify-end gap-3 pt-2">
+          <button type="button" data-close class="btn-iron !py-2 !px-4 !text-xs">${escapeHtml(cancelLabel)}</button>
+          <button type="button" data-confirm class="${
+            danger
+              ? 'py-2 px-5 text-xs font-display uppercase tracking-[0.14em] text-[#ffd6d6] bg-[#7a2828]/80 border border-[#b53838] hover:bg-[#993030] transition-colors'
+              : 'btn-ember !py-2 !px-5 !text-xs'
+          }">${escapeHtml(confirmLabel)}</button>
+        </div>
+      </div>`;
+
+    overlay.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => finish(false)));
+    const confirmBtn = overlay.querySelector('[data-confirm]');
+    confirmBtn?.addEventListener('click', () => finish(true));
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) resolve(false);
+    });
+    const onEsc = (e) => {
+      if (e.key === 'Escape') {
+        window.removeEventListener('keydown', onEsc);
+        resolve(false);
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    confirmBtn?.focus();
+  });
+}
+
+/**
+ * Тематический диалог ввода строки вместо системного prompt()
+ * @returns {Promise<string|null>}
+ */
+export function openPromptModal({
+  title = '',
+  label = '',
+  initialValue = '',
+  placeholder = '',
+  confirmLabel = t('apply'),
+  cancelLabel = t('cancel'),
+  inputType = 'text',
+} = {}) {
+  return new Promise((resolve) => {
+    const { overlay, close } = mountDialog(title || label);
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      close();
+      resolve(val);
+    };
+
+    overlay.innerHTML = `
+      <form class="grimoire-card p-6 sm:p-7 max-w-md w-full space-y-5">
+        <div class="flex items-start justify-between gap-3 border-b border-[#c88b3a]/25 pb-3">
+          <h3 class="font-display text-lg sm:text-xl uppercase tracking-wider text-[#f3ead8]">${escapeHtml(title)}</h3>
+          <button type="button" data-close class="text-[#9c9484] hover:text-white text-2xl leading-none px-1" aria-label="${escapeHtml(cancelLabel)}">&times;</button>
+        </div>
+        <div>
+          ${label ? `<label for="promptModalInput" class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-2">${escapeHtml(label)}</label>` : ''}
+          <input id="promptModalInput" type="${escapeHtml(inputType)}" value="${escapeHtml(initialValue)}" placeholder="${escapeHtml(placeholder)}" class="ds-input" autocomplete="off" />
+        </div>
+        <div class="flex items-center justify-end gap-3 pt-1">
+          <button type="button" data-close class="btn-iron !py-2 !px-4 !text-xs">${escapeHtml(cancelLabel)}</button>
+          <button type="submit" class="btn-ember !py-2 !px-5 !text-xs">${escapeHtml(confirmLabel)}</button>
+        </div>
+      </form>`;
+
+    const form = overlay.querySelector('form');
+    const inp = overlay.querySelector('#promptModalInput');
+    overlay.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => finish(null)));
+    form?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      finish(inp ? inp.value : '');
+    });
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) finish(null);
+    });
+    const onEsc = (e) => {
+      if (e.key === 'Escape') {
+        window.removeEventListener('keydown', onEsc);
+        finish(null);
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    inp?.focus();
+    inp?.select?.();
+  });
+}
+
+export function openCheckpointsModal(
+  campaignId,
+  { campaignName = '', canCreate = false, onCreate, onRollback, onListChange } = {}
+) {
+  const { overlay, close } = mountDialog(t('checkpointsBtn'));
 
   const renderInner = () => {
     const list = listCampaignCheckpoints(campaignId);
@@ -35,7 +182,7 @@ export function openCheckpointsModal(campaignId, { campaignName = '', canCreate 
               ${t('checkpointsBtn')}${campaignName ? ` • ${escapeHtml(campaignName)}` : ''}
             </h3>
           </div>
-          <button type="button" data-close class="text-[#9c9484] hover:text-white text-2xl leading-none px-1">&times;</button>
+          <button type="button" data-close class="text-[#9c9484] hover:text-white text-2xl leading-none px-1" aria-label="${t('closeBtn')}">&times;</button>
         </div>
 
         ${
@@ -81,7 +228,7 @@ export function openCheckpointsModal(campaignId, { campaignName = '', canCreate 
 
                         <div class="flex items-center gap-2 shrink-0">
                           <button type="button" data-cp-rollback="${escapeHtml(cp.id)}" class="btn-ember !py-1.5 !px-3.5 !text-[11px]">${t('rollbackBtn')}</button>
-                          <button type="button" data-cp-delete="${escapeHtml(cp.id)}" class="btn-iron !py-1.5 !px-2.5 !text-[11px] hover:!border-[#b53838] hover:!text-[#e07070]" title="Delete">&times;</button>
+                          <button type="button" data-cp-delete="${escapeHtml(cp.id)}" class="btn-iron !py-1.5 !px-2.5 !text-[11px] hover:!border-[#b53838] hover:!text-[#e07070]" aria-label="Delete">&times;</button>
                         </div>
                       </div>`;
                   })
@@ -97,7 +244,7 @@ export function openCheckpointsModal(campaignId, { campaignName = '', canCreate 
         </div>
       </div>`;
 
-    overlay.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => overlay.remove()));
+    overlay.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
 
     const createForm = overlay.querySelector('#newCheckpointForm');
     if (createForm && onCreate) {
@@ -114,7 +261,7 @@ export function openCheckpointsModal(campaignId, { campaignName = '', canCreate 
     overlay.querySelectorAll('[data-cp-rollback]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const cpId = btn.getAttribute('data-cp-rollback');
-        overlay.remove();
+        close();
         if (onRollback) onRollback(cpId);
       });
     });
@@ -129,106 +276,55 @@ export function openCheckpointsModal(campaignId, { campaignName = '', canCreate 
     });
   };
 
-  overlay.addEventListener('click', (e) => {
-    if (e.target === overlay) overlay.remove();
-  });
-
   renderInner();
-  host.appendChild(overlay);
-}
-
-export function openDiceModal(onRoll) {
-  const host = qs('#modals') || document.body;
-  const box = document.createElement('div');
-  box.innerHTML = `
-    <div class="fixed inset-0 bg-black/75 flex items-center justify-center z-50 p-4">
-      <div class="grimoire-card p-6 max-w-md w-full">
-        <div class="flex justify-between items-center mb-6">
-          <h3 class="font-display text-xl uppercase tracking-widest text-[#f3ead8]">${t('diceRoll')}</h3>
-          <button class="text-[#9c9484] hover:text-white text-xl" data-close>&times;</button>
-        </div>
-        <div class="grid grid-cols-3 gap-3 mb-6">
-          ${[4, 6, 8, 10, 12, 20]
-            .map((s) => `<button data-dice="${s}" class="btn-iron !py-3 !text-base">d${s}</button>`)
-            .join('')}
-        </div>
-        ${
-          state.diceRoll
-            ? `
-          <div class="text-center p-4 bg-[#141210] border border-[#c88b3a]/40 mb-4">
-            <div class="font-display text-4xl text-[#c88b3a] mb-1">${state.diceRoll.result}</div>
-            <div class="text-xs text-[#9c9484]">d${state.diceRoll.sides} &bull; ${state.diceRoll.timestamp}</div>
-          </div>`
-            : ''
-        }
-        <div class="flex justify-end">
-          <button data-close class="btn-iron !py-2 !px-4 !text-xs">${t('cancel')}</button>
-        </div>
-      </div>
-    </div>`;
-
-  const modal = box.firstElementChild;
-  host.appendChild(modal);
-
-  const close = () => modal.remove();
-  modal.querySelectorAll('[data-dice]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      onRoll(parseInt(btn.getAttribute('data-dice'), 10));
-      close();
-    });
-  });
-  modal.querySelectorAll('[data-close]').forEach((btn) => btn.addEventListener('click', close));
 }
 
 export function openSettingsModal(onChange) {
-  const host = qs('#modals') || document.body;
-  const box = document.createElement('div');
-  box.innerHTML = `
-    <div class="fixed inset-0 bg-black/75 flex items-center justify-center z-50 p-4">
-      <div class="grimoire-card p-6 max-w-md w-full space-y-5">
+  const { overlay, close } = mountDialog(t('settings'));
+  overlay.innerHTML = `
+    <div class="grimoire-card p-6 max-w-md w-full space-y-5">
+      <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2">
         <h3 class="font-display text-xl uppercase tracking-widest text-[#f3ead8]">${t('settings')}</h3>
-        <div>
-          <h4 class="font-display text-xs uppercase tracking-[0.16em] text-[#c88b3a] mb-2">${t('themeSettings')}</h4>
-          <div class="grid grid-cols-2 gap-3">
-            ${HERO_SCENES.map(
-              (s) => `
-              <button data-modal-scene="${s.id}" class="p-2.5 border ${state.heroScene === s.id ? 'border-[#c88b3a]' : 'border-[#c88b3a]/20'} text-left bg-[#0e1014]">
-                <div class="font-display text-xs text-[#f3ead8]">${t(s.nameKey)}</div>
-              </button>`
-            ).join('')}
-          </div>
+        <button type="button" data-close class="text-[#9c9484] hover:text-white text-2xl leading-none px-1" aria-label="${t('closeBtn')}">&times;</button>
+      </div>
+      <div>
+        <h4 class="font-display text-xs uppercase tracking-[0.16em] text-[#c88b3a] mb-2">${t('themeSettings')}</h4>
+        <div class="grid grid-cols-2 gap-3">
+          ${HERO_SCENES.map(
+            (s) => `
+            <button type="button" data-modal-scene="${s.id}" class="p-2.5 border ${state.heroScene === s.id ? 'border-[#c88b3a]' : 'border-[#c88b3a]/20'} text-left bg-[#0e1014]">
+              <div class="font-display text-xs text-[#f3ead8]">${t(s.nameKey)}</div>
+            </button>`
+          ).join('')}
         </div>
-        <div>
-          <h4 class="font-display text-xs uppercase tracking-[0.16em] text-[#c88b3a] mb-2">${t('languageSettings')}</h4>
-          <div class="space-y-2">
-            <label class="flex items-center p-2.5 bg-[#0e1014] border border-[#c88b3a]/20 cursor-pointer"><input type="radio" name="mlang" value="ru" class="mr-3 accent-[#c88b3a]" ${state.language === 'ru' ? 'checked' : ''}>Русский</label>
-            <label class="flex items-center p-2.5 bg-[#0e1014] border border-[#c88b3a]/20 cursor-pointer"><input type="radio" name="mlang" value="en" class="mr-3 accent-[#c88b3a]" ${state.language === 'en' ? 'checked' : ''}>English</label>
-          </div>
+      </div>
+      <div>
+        <h4 class="font-display text-xs uppercase tracking-[0.16em] text-[#c88b3a] mb-2">${t('languageSettings')}</h4>
+        <div class="space-y-2">
+          <label class="flex items-center p-2.5 bg-[#0e1014] border border-[#c88b3a]/20 cursor-pointer"><input type="radio" name="mlang" value="ru" class="mr-3 accent-[#c88b3a]" ${state.language === 'ru' ? 'checked' : ''}>Русский</label>
+          <label class="flex items-center p-2.5 bg-[#0e1014] border border-[#c88b3a]/20 cursor-pointer"><input type="radio" name="mlang" value="en" class="mr-3 accent-[#c88b3a]" ${state.language === 'en' ? 'checked' : ''}>English</label>
         </div>
-        <div class="flex justify-end">
-          <button data-close class="btn-ember !py-2 !px-5 !text-xs">${t('apply')}</button>
-        </div>
+      </div>
+      <div class="flex justify-end">
+        <button type="button" data-close class="btn-ember !py-2 !px-5 !text-xs">${t('apply')}</button>
       </div>
     </div>`;
 
-  const modal = box.firstElementChild;
-  host.appendChild(modal);
-
-  modal.querySelectorAll('[data-modal-scene]').forEach((btn) => {
+  overlay.querySelectorAll('[data-modal-scene]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.heroScene = btn.getAttribute('data-modal-scene');
       saveScenePreference();
-      modal.remove();
+      close();
       onChange();
     });
   });
-  modal.querySelectorAll('input[name="mlang"]').forEach((r) => {
+  overlay.querySelectorAll('input[name="mlang"]').forEach((r) => {
     r.addEventListener('change', (e) => {
       state.language = e.target.value;
       saveLanguagePreference();
-      modal.remove();
+      close();
       onChange();
     });
   });
-  modal.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => modal.remove()));
+  overlay.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
 }
