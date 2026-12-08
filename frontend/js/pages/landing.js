@@ -142,7 +142,7 @@ export function landingPage() {
         <img
           src="${activeScene.img}"
           alt="${t(activeScene.nameKey)}"
-          class="absolute inset-0 w-full h-full object-cover object-center pixel-art opacity-95 vivid-art"
+          class="absolute inset-0 w-full h-full object-cover ${activeScene.imgClass || 'object-center'} pixel-art opacity-95 vivid-art"
         />
         <div class="absolute inset-0 bg-gradient-to-b from-[#0b0d10]/55 via-[#0b0d10]/15 to-[#0b0d10]/88"></div>
         ${bonfireEffects('hero')}

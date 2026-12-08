@@ -34,7 +34,8 @@ export const HERO_SCENES = [
     nameKey: 'sceneFirelink3',
     descKey: 'sceneFirelink3Desc',
     fireX: '49.5%',
-    fireY: '16%',
+    fireY: '24%',
+    imgClass: 'object-bottom scale-[1.14] -translate-y-[6%]',
     lightning: false,
   },
 ];
