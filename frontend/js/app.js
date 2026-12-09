@@ -32,11 +32,13 @@ import {
 } from './pages.js';
 import {
   rollDice,
+  generateCurrentSceneIllustration,
   sendAction,
   sendChatMessage,
   getActiveHero,
   recordVisitedLocation,
   renderHeroInventoryMarkup,
+  renderPlayers,
   renderInitiative,
   renderLocationMapMarkup,
   renderSceneHistoryMarkup,
@@ -424,6 +426,7 @@ async function handleSaveCharacter() {
     ...draft,
     id: draft.id || `char_${Date.now()}`,
     name,
+    appearance: (draft.appearance || '').trim(),
     description: (draft.description || '').trim(),
   });
 
@@ -1102,6 +1105,9 @@ function bindEvents() {
     const initHost = qs('#initiativeHost');
     if (initHost) initHost.innerHTML = renderInitiative();
 
+    const playersHost = qs('#playersHost');
+    if (playersHost) playersHost.innerHTML = renderPlayers();
+
     const mapHost = qs('#locationMapHost');
     if (mapHost) mapHost.innerHTML = renderLocationMapMarkup();
 
@@ -1158,6 +1164,34 @@ function bindEvents() {
   if (state.currentPage === 'game') {
     bindSceneImageEvents(qs('#sceneImageHost') || document);
     bindInlineSceneImages();
+
+    if (!document._neuroRedrawListenerAttached) {
+      document._neuroRedrawListenerAttached = true;
+      document.addEventListener('neuro-dnd:redraw-scene', () => {
+        generateCurrentSceneIllustration({
+          randomize: true,
+          onDone: (res, err) => {
+            if (err) {
+              showToast(`Не удалось сгенерировать локацию: ${err.message}`, 'error');
+            } else if (res?.url) {
+              showToast('Локация обновлена!', 'success');
+            }
+          },
+        });
+      });
+    }
+
+    // Если кампания только началась и локация ещё без иллюстрации — рисуем стартовую сцену
+    if (
+      state.user &&
+      !state.currentSceneImage &&
+      (!state.sceneImages || state.sceneImages.length === 0) &&
+      Array.isArray(state.sceneHistory) &&
+      state.sceneHistory.length > 0 &&
+      !state.isRolling
+    ) {
+      generateCurrentSceneIllustration({ randomize: false });
+    }
 
     // Мобильное переключение вкладок игры (Сцена / Герой / Чат и кубы)
     const tabBtns = document.querySelectorAll('[data-game-tab]');
@@ -1642,6 +1676,10 @@ function bindEvents() {
       if (!draft.avatarUrl) refreshDraftAvatar();
       saveActiveSession();
     });
+    on('charAppearancePrompt', 'input', (e) => {
+      draft.appearance = e.target.value;
+      saveActiveSession();
+    });
     on('charDescription', 'input', (e) => {
       draft.description = e.target.value;
       saveActiveSession();
@@ -1677,20 +1715,35 @@ function bindEvents() {
         genBtn.textContent = 'Генерация...';
       }
       try {
-        const res = await api.generatePortrait({
+        const promptSig = JSON.stringify([
+          draft.race,
+          draft.classId,
+          (draft.appearance || '').trim(),
+          (draft.description || '').trim(),
+        ]);
+        const isRepeatClick = draft._lastPortraitSig === promptSig && Boolean(draft.avatarUrl);
+        const payload = {
           name: draft.name || '',
           race: draft.race,
           classId: draft.classId,
+          appearance: (draft.appearance || '').trim(),
           description: draft.description || '',
-        });
+        };
+        if (isRepeatClick) {
+          payload.seed = Math.floor(Math.random() * 1_000_000_000) + 1;
+        }
+        const res = await api.generatePortrait(payload);
         if (res?.url) {
+          draft._lastPortraitSig = promptSig;
           draft.avatarUrl = res.url;
           const urlInput = qs('#charAvatarUrl');
           if (urlInput) urlInput.value = res.url;
           refreshDraftAvatar();
           sound.playChime();
           showToast(
-            res.cached ? 'Портрет загружен из кэша.' : 'Портрет героя сгенерирован!',
+            res.cached
+              ? 'Портрет из кэша. Нажми «Сгенерировать» ещё раз, если нужен новый вариант.'
+              : 'Портрет героя сгенерирован!',
             'success'
           );
         }

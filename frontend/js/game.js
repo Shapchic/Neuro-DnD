@@ -2,7 +2,13 @@ import { state, saveActiveSession, saveCampaignCheckpoint, buildCheckpointPayloa
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { sound } from './audio.js';
-import { extractImagesFromMasterResponse, normalizeImageSource } from './image_display.js';
+import {
+  extractImagesFromMasterResponse,
+  normalizeImageSource,
+  pushSceneImage,
+  setImageLoading,
+  updateSceneImageHost,
+} from './image_display.js';
 import {
   computeMaxHp,
   getRaceName,
@@ -66,6 +72,7 @@ function buildStructuredContext(hero) {
   const ctx = {
     location: state.currentSceneCaption || null,
     active_enemy: state.activeEnemyVisual?.name || null,
+    has_scene_image: Boolean(state.currentSceneImage || (state.sceneImages && state.sceneImages.length > 0)),
   };
   if (hero) {
     const maxHp = computeMaxHp(hero.classId, hero.stats);
@@ -81,6 +88,11 @@ function buildStructuredContext(hero) {
       equipped: (hero.inventory || []).filter((i) => i.equipped).map((i) => i.name),
       traits: hero.traits || [],
       abilities: (hero.abilities || []).map((a) => (typeof a === 'string' ? a : a?.name)).filter(Boolean),
+      appearance: String(hero.appearance || hero.description || '').trim(),
+      avatar_url:
+        hero.avatarUrl && !String(hero.avatarUrl).startsWith('data:')
+          ? String(hero.avatarUrl).trim()
+          : null,
     };
   }
   return ctx;
@@ -99,6 +111,77 @@ function buildCompactHeroIntro(hero) {
     role: 'user',
     content: `[Герой: ${hero.name}, ${getRaceName(hero.race)}, ${getClassName(hero.classId)}, HP ${curHp}/${maxHp}${equipped ? `, снаряжение: ${equipped}` : ''}]`,
   };
+}
+
+let sceneIllustrationInFlight = false;
+
+export async function generateCurrentSceneIllustration({ randomize = false, onDone = null } = {}) {
+  if (sceneIllustrationInFlight || state.isRolling || !state.user) return null;
+  const lastAssistant = [...(state.sceneHistory || [])].reverse().find((h) => h.role === 'assistant' && h.content);
+  const rawScene = String(lastAssistant?.content || '')
+    .replace(/^#{1,4}\s*(?:Часть\s*1|Part\s*1)[^\n]*\r?\n?/i, '')
+    .split(/(?:^|\n)(?:#{1,4}\s*(?:Часть\s*2|Part\s*2)|\*?Подсказки:\*?|\*?Actions:\*?|1\.\s)/i)[0]
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 260);
+  const title = (state.currentSceneCaption || state.currentLocationName || state.currentCampaign?.name || 'Локация').trim();
+  const bodyPrompt = [title, rawScene].filter(Boolean).join('. ');
+  if (!bodyPrompt) return null;
+
+  const activeHero = getActiveHero();
+  const heroAppearance = String(activeHero?.appearance || activeHero?.description || '').trim();
+  const heroAvatarUrl =
+    activeHero?.avatarUrl && String(activeHero.avatarUrl).startsWith('/data/images/')
+      ? String(activeHero.avatarUrl).trim()
+      : null;
+  const heroNameLower = String(activeHero?.name || '').trim().toLowerCase();
+  const lowerScene = rawScene.toLowerCase();
+  const heroInScene = Boolean(
+    activeHero &&
+      ((heroNameLower.length >= 2 && lowerScene.includes(heroNameLower)) ||
+        /(?:^|[\s,.!?;:])(ты|тебя|тебе|тво[йяие]|герой|персонаж|посох|метл|you|your|hero|character)/i.test(lowerScene))
+  );
+
+  sceneIllustrationInFlight = true;
+  setImageLoading(true, 'Рисую локацию...');
+  updateSceneImageHost();
+  try {
+    const payload = {
+      prompt: `${bodyPrompt}, dark fantasy RPG environment illustration, atmospheric moody lighting, rich details`,
+      kind: 'location',
+      title,
+      width: 768,
+      height: 432,
+    };
+    if (heroInScene && (heroAvatarUrl || heroAppearance)) {
+      payload.hero_in_scene = true;
+      if (heroAvatarUrl) payload.hero_avatar_url = heroAvatarUrl;
+      if (heroAppearance) payload.hero_appearance = heroAppearance;
+    }
+    if (randomize) {
+      payload.seed = Math.floor(Math.random() * 1_000_000_000) + 1;
+    }
+    const res = await api.generateSceneImage(payload);
+    if (res?.url) {
+      pushSceneImage({ src: res.url, type: 'location', title: res.title || title });
+      state.currentSceneImage = res.url;
+      saveActiveSession();
+      const cp = saveCampaignCheckpoint();
+      if (cp && state.user && state.currentCampaign?.id) {
+        api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(cp)).catch(() => {});
+      }
+      if (typeof onDone === 'function') onDone(res);
+      return res;
+    }
+    return null;
+  } catch (err) {
+    if (typeof onDone === 'function') onDone(null, err);
+    return null;
+  } finally {
+    sceneIllustrationInFlight = false;
+    setImageLoading(false);
+    updateSceneImageHost();
+  }
 }
 
 function applyMasterMeta(meta, activeHero, time) {
@@ -743,6 +826,13 @@ export function renderPlayers() {
   const players = state.currentRoom?.players || [];
   if (players.length === 0) return '';
 
+  const infoMap = new Map(
+    (Array.isArray(state.currentRoom?.players_info) ? state.currentRoom.players_info : [])
+      .filter((p) => p && p.user_code)
+      .map((p) => [p.user_code, p])
+  );
+  const activeHero = getActiveHero();
+
   return `
     <div class="grimoire-card p-4 space-y-3">
       <h3 class="font-display text-xs uppercase tracking-[0.2em] text-[#c88b3a] border-b border-[#c88b3a]/20 pb-2">${t('players')}</h3>
@@ -750,18 +840,31 @@ export function renderPlayers() {
         ${players
           .map((raw) => {
             const isObj = typeof raw === 'object' && raw !== null;
-            const isMe = isObj ? raw.is_me : raw === state.user?.user_code;
-            const name = isMe ? t('you') : isObj ? raw.name : 'Спутник';
-            const cls = (isObj && raw.class) || 'Странник';
-            const hp = isObj && typeof raw.hp === 'number' ? raw.hp : 20;
-            const maxHp = isObj && typeof raw.max_hp === 'number' && raw.max_hp > 0 ? raw.max_hp : 20;
+            const userCode = isObj ? raw.user_code : raw;
+            const info = userCode ? infoMap.get(userCode) : null;
+            const isMe = isObj ? Boolean(raw.is_me) : Boolean(state.user?.user_code && userCode === state.user.user_code);
+
+            let name = isMe ? t('you') : isObj ? raw.name : info?.hero_name || info?.username || 'Спутник';
+            let cls = (isObj && raw.class) || info?.hero_class || 'Странник';
+            let maxHp = isObj && typeof raw.max_hp === 'number' && raw.max_hp > 0 ? raw.max_hp : 20;
+            let hp = isObj && typeof raw.hp === 'number' ? raw.hp : maxHp;
+
+            if (isMe && activeHero) {
+              name = `${activeHero.name} (${t('you')})`;
+              cls = getClassName(activeHero.classId);
+              maxHp = computeMaxHp(activeHero.classId, activeHero.stats);
+              hp = state.heroCurrentHp !== null ? Math.max(0, Math.min(maxHp, state.heroCurrentHp)) : maxHp;
+            } else if (info?.hero_name) {
+              name = info.hero_name;
+            }
+
             const pct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
 
             return `
               <div class="p-2.5 bg-[#0e1014]/90 border border-[#c88b3a]/15">
-                <div class="flex justify-between items-center text-xs mb-1.5">
-                  <span class="font-display text-[#f3ead8]">${escapeHtml(name)}</span>
-                  <span class="text-[10px] text-[#9cb3a6]">${escapeHtml(cls)}</span>
+                <div class="flex justify-between items-center gap-2 text-xs mb-1.5">
+                  <span class="font-display text-[#f3ead8] truncate">${escapeHtml(name)}</span>
+                  <span class="text-[10px] text-[#9cb3a6] shrink-0">${escapeHtml(cls)}</span>
                 </div>
                 <div class="h-1.5 bg-white/10 overflow-hidden">
                   <div class="h-full bg-gradient-to-r from-[#7a2828] to-[#c88b3a]" style="width:${pct}%"></div>

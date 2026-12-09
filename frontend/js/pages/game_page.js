@@ -129,7 +129,7 @@ export function gamePage() {
         <aside data-game-panel="hero" class="hidden lg:block lg:col-span-3 space-y-5 order-2 lg:order-1 min-w-0">
           ${heroCard}
           <div id="locationMapHost">${renderLocationMapMarkup()}</div>
-          ${renderPlayers()}
+          <div id="playersHost">${renderPlayers()}</div>
           <div id="initiativeHost">${renderInitiative()}</div>
         </aside>
 

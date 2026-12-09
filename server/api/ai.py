@@ -19,6 +19,9 @@ logger = get_logger("api.ai")
 
 router = APIRouter(prefix="/ai", tags=["AI"])
 
+OLLAMA_TRANSIENT_RETRY_DELAY = 1.5
+_RETRYABLE_STATUS_CODES = {500, 502, 503}
+
 
 @router.get("/status")
 async def get_ai_status():
@@ -48,7 +51,7 @@ def parse_ai_response(response_text: str) -> AICompleteResponse:
     Parses raw text from the AI, separating narrative text
     from the structured JSON metadata block.
     """
-    json_block_match = re.search(r"```json\r?\n({.*?})\r?\n```", response_text, re.DOTALL)
+    json_block_match = re.search(r"```(?:json)?[ \t]*\r?\n({.*?})\r?\n?[ \t]*```", response_text, re.DOTALL)
 
     text_content = response_text
     meta_data = None
@@ -95,7 +98,8 @@ def build_prompt_text(
             traits = ", ".join(hero.get("traits") or []) or "none"
             abilities = ", ".join(hero.get("abilities") or []) or "none"
             stats_str = ", ".join(f"{k}: {v}" for k, v in (hero.get("stats") or {}).items())
-            sections.append(
+            appearance_str = (hero.get("appearance") or "").strip()
+            hero_block = (
                 f"- Active Hero: {hero.get('name', 'Hero')} ({hero.get('race', '')} {hero.get('class', '')}, "
                 f"Lvl {hero.get('level', 1)}, HP {hero.get('hp', '?')}/{hero.get('max_hp', '?')})\n"
                 f"  - Stats: {stats_str}\n"
@@ -103,6 +107,9 @@ def build_prompt_text(
                 f"  - Fixed Traits (do not alter): {traits}\n"
                 f"  - Abilities: {abilities}"
             )
+            if appearance_str:
+                hero_block += f"\n  - Visual Appearance (keep consistent in scenes): {appearance_str[:300]}"
+            sections.append(hero_block)
 
     sections.append("---\n")
     final_prompt_list = ["\n".join(sections)]
@@ -112,42 +119,116 @@ def build_prompt_text(
     return "\n".join(final_prompt_list)
 
 
-async def enrich_meta_with_images(parsed: AICompleteResponse) -> AICompleteResponse:
+def extract_scene_visual_prompt(narrative_text: str, location_name: str = "") -> str:
     """
-    If DM metadata includes visual generation prompts (location_image_prompt, enemy_image_prompt,
-    prop_image_prompt, item_image_prompt, ability_image_prompt) and explicit URLs aren't already set,
-    generates or fetches cached visuals best-effort without failing the turn.
+    Builds a concise visual prompt from the narrative scene and location name
+    when the LLM omits an explicit `location_image_prompt`.
     """
-    meta = parsed.meta
-    if not isinstance(meta, dict):
-        return parsed
+    text = (narrative_text or "").strip()
+    # Strip Part 1 heading if present
+    text = re.sub(r"^#{1,4}\s*(?:Часть\s*1|Part\s*1)[^\n]*\r?\n?", "", text, flags=re.IGNORECASE)
+    # Strip Part 2 (action choices) so choices don't pollute the image prompt
+    text = re.split(r"(?:^|\n)(?:#{1,4}\s*(?:Часть\s*2|Part\s*2)|\*?Подсказки:\*?|\*?Actions:\*?|1\.\s)", text, maxsplit=1)[0]
+    snippet = " ".join(text.split())[:260].strip()
+
+    loc = (location_name or "").strip()
+    if loc and snippet:
+        return f"{loc}. {snippet}"
+    return loc or snippet
+
+
+_HERO_IN_SCENE_HINTS = (
+    "ты ", "ты\n", "тебя", "тебе", "тво", "герой", "персонаж", "маг", "ведьм", "рыцар", "воин",
+    "вор", "лучник", "гоблин", "эльф", "посох", "метл", "клинок", "меч", "щит", "вход", "лети",
+    "you ", "your ", "hero", "character", "wizard", "witch", "knight", "warrior", "sorcerer",
+    "mage", "rogue", "goblin", "elf", "adventurer", "figure", "person",
+)
+
+
+def _detect_hero_in_scene(
+    meta: Dict[str, Any],
+    scene_prompt: str,
+    narrative_text: str,
+    hero: Dict[str, Any],
+) -> bool:
+    if isinstance(meta.get("hero_in_scene"), bool):
+        return meta["hero_in_scene"]
+    if not hero:
+        return False
+    combined = f"{scene_prompt} {narrative_text}".lower()
+    hero_name = str(hero.get("name") or "").strip().lower()
+    if hero_name and len(hero_name) >= 2 and hero_name in combined:
+        return True
+    return any(tok in combined for tok in _HERO_IN_SCENE_HINTS)
+
+
+async def enrich_meta_with_images(
+    parsed: AICompleteResponse,
+    context: Optional[Dict[str, Any]] = None,
+) -> AICompleteResponse:
+    """
+    Generates or fetches cached visuals best-effort without failing the turn.
+    Uses explicit `*_image_prompt` fields when provided, and automatically falls back
+    to `meta.location` + scene narrative when `context` is supplied and the location
+    changed or no scene illustration exists yet.
+    """
+    has_context = isinstance(context, dict)
+    ctx = context if has_context else {}
+    prev_location = str(ctx.get("location") or "").strip()
+    has_scene_image = bool(ctx.get("has_scene_image", False))
+    hero = ctx.get("hero") if isinstance(ctx.get("hero"), dict) else {}
+
+    meta = parsed.meta if isinstance(parsed.meta, dict) else None
+    created_meta = False
+    if meta is None:
+        if has_context and not has_scene_image and len((parsed.text or "").strip()) > 20:
+            meta = {}
+            created_meta = True
+        else:
+            return parsed
 
     images_list = []
 
-    if meta.get("location_image_prompt") and not meta.get("location_image"):
-        url = await try_generate_scene_asset(str(meta["location_image_prompt"]), kind="location")
+    explicit_loc_prompt = str(meta.get("location_image_prompt") or "").strip()
+    new_location = str(meta.get("location") or "").strip()
+    location_changed = bool(new_location and new_location.lower() != prev_location.lower())
+
+    loc_prompt_to_use = ""
+    if not meta.get("location_image"):
+        if explicit_loc_prompt:
+            loc_prompt_to_use = explicit_loc_prompt
+        elif has_context and (location_changed or (not has_scene_image and (new_location or len((parsed.text or "").strip()) > 20))):
+            loc_prompt_to_use = extract_scene_visual_prompt(parsed.text, new_location)
+
+    if loc_prompt_to_use:
+        hero_in_scene = _detect_hero_in_scene(meta, loc_prompt_to_use, parsed.text, hero)
+        scene_kwargs: Dict[str, Any] = {"kind": "location"}
+        if hero_in_scene and (hero.get("avatar_url") or hero.get("appearance")):
+            scene_kwargs["hero_in_scene"] = True
+            if hero.get("avatar_url"):
+                scene_kwargs["hero_avatar_url"] = str(hero["avatar_url"])
+            if hero.get("appearance"):
+                scene_kwargs["hero_appearance"] = str(hero["appearance"])
+        url = await try_generate_scene_asset(loc_prompt_to_use, **scene_kwargs)
         if url:
             meta["location_image"] = url
-            images_list.append({"src": url, "type": "location", "title": meta.get("location") or "Локация"})
+            images_list.append({"src": url, "type": "location", "title": new_location or "Локация"})
 
     if meta.get("enemy_image_prompt") and not meta.get("enemy_image"):
         url = await try_generate_scene_asset(str(meta["enemy_image_prompt"]), kind="enemy")
         if url:
             meta["enemy_image"] = url
             images_list.append({"src": url, "type": "enemy", "title": meta.get("enemy_name") or "Противник"})
-
-    if meta.get("prop_image_prompt") and not meta.get("prop_image"):
+    elif meta.get("prop_image_prompt") and not meta.get("prop_image"):
         url = await try_generate_scene_asset(str(meta["prop_image_prompt"]), kind="prop")
         if url:
             meta["prop_image"] = url
             images_list.append({"src": url, "type": "prop", "title": meta.get("prop_name") or "Деталь сцены"})
-
-    if meta.get("item_image_prompt") and not meta.get("item_image"):
+    elif meta.get("item_image_prompt") and not meta.get("item_image"):
         url = await try_generate_scene_asset(str(meta["item_image_prompt"]), kind="item")
         if url:
             meta["item_image"] = url
-
-    if meta.get("ability_image_prompt") and not meta.get("ability_image"):
+    elif meta.get("ability_image_prompt") and not meta.get("ability_image"):
         url = await try_generate_scene_asset(str(meta["ability_image_prompt"]), kind="ability")
         if url:
             meta["ability_image"] = url
@@ -157,6 +238,8 @@ async def enrich_meta_with_images(parsed: AICompleteResponse) -> AICompleteRespo
         parsed.image = primary_image
     if images_list:
         parsed.images = images_list
+    if created_meta and (meta or images_list):
+        parsed.meta = meta
 
     return parsed
 
@@ -247,60 +330,67 @@ async def get_ai_completion(
             sent_clean_len = 0
             meta_started = False
 
-            try:
-                async with httpx.AsyncClient(timeout=config.QWEN_TIMEOUT) as client:
-                    async with client.stream("POST", config.QWEN_API_URL, json=payload) as response:
-                        response.raise_for_status()
-                        async for line in response.aiter_lines():
-                            line = line.strip()
-                            if not line:
-                                continue
-                            try:
-                                chunk_obj = json.loads(line)
-                            except json.JSONDecodeError:
-                                continue
+            for attempt in range(2):
+                try:
+                    async with httpx.AsyncClient(timeout=config.QWEN_TIMEOUT) as client:
+                        async with client.stream("POST", config.QWEN_API_URL, json=payload) as response:
+                            response.raise_for_status()
+                            async for line in response.aiter_lines():
+                                line = line.strip()
+                                if not line:
+                                    continue
+                                try:
+                                    chunk_obj = json.loads(line)
+                                except json.JSONDecodeError:
+                                    continue
 
-                            token = chunk_obj.get("response", "")
-                            if token:
-                                full_raw += token
-                                if not meta_started:
-                                    fence_idx = full_raw.find("```json")
-                                    if fence_idx >= 0:
-                                        meta_started = True
-                                        visible = full_raw[:fence_idx].rstrip()
-                                        if len(visible) > sent_clean_len:
-                                            delta = visible[sent_clean_len:]
-                                            sent_clean_len = len(visible)
-                                            yield _sse_event({"token": delta})
-                                    else:
-                                        # Keep a 7-char lookbehind so partial "```json" fences are never leaked
-                                        safe_end = max(sent_clean_len, len(full_raw) - 7)
-                                        if safe_end > sent_clean_len:
-                                            delta = full_raw[sent_clean_len:safe_end]
-                                            sent_clean_len = safe_end
-                                            yield _sse_event({"token": delta})
+                                token = chunk_obj.get("response", "")
+                                if token:
+                                    full_raw += token
+                                    if not meta_started:
+                                        fence_idx = full_raw.find("```json")
+                                        if fence_idx >= 0:
+                                            meta_started = True
+                                            visible = full_raw[:fence_idx].rstrip()
+                                            if len(visible) > sent_clean_len:
+                                                delta = visible[sent_clean_len:]
+                                                sent_clean_len = len(visible)
+                                                yield _sse_event({"token": delta})
+                                        else:
+                                            # Keep a 7-char lookbehind so partial "```json" fences are never leaked
+                                            safe_end = max(sent_clean_len, len(full_raw) - 7)
+                                            if safe_end > sent_clean_len:
+                                                delta = full_raw[sent_clean_len:safe_end]
+                                                sent_clean_len = safe_end
+                                                yield _sse_event({"token": delta})
 
-                            if chunk_obj.get("done"):
-                                break
-            except httpx.TimeoutException as exc:
-                logger.warning("SSE AI inference timeout: %s", exc)
-                yield _sse_event({"error": f"Timeout waiting for AI inference service ({config.QWEN_TIMEOUT}s): {exc}"})
-                return
-            except httpx.HTTPStatusError as exc:
-                logger.warning("SSE AI service HTTP error %s", exc.response.status_code)
-                yield _sse_event({"error": f"AI service returned HTTP error {exc.response.status_code}"})
-                return
-            except httpx.RequestError as exc:
-                logger.warning("SSE AI service connection error: %s", exc)
-                yield _sse_event({"error": f"Failed to connect to AI service: {exc}"})
-                return
-            except Exception as exc:
-                logger.exception("Unexpected error during SSE AI inference: %s", exc)
-                yield _sse_event({"error": f"Unexpected error calling AI service: {exc}"})
-                return
+                                if chunk_obj.get("done"):
+                                    break
+                    break
+                except httpx.TimeoutException as exc:
+                    logger.warning("SSE AI inference timeout: %s", exc)
+                    yield _sse_event({"error": f"Timeout waiting for AI inference service ({config.QWEN_TIMEOUT}s): {exc}"})
+                    return
+                except httpx.HTTPStatusError as exc:
+                    status_code = exc.response.status_code
+                    if attempt == 0 and status_code in _RETRYABLE_STATUS_CODES and not full_raw:
+                        logger.warning("SSE AI service transient HTTP %s; retrying after %.1fs", status_code, OLLAMA_TRANSIENT_RETRY_DELAY)
+                        await asyncio.sleep(OLLAMA_TRANSIENT_RETRY_DELAY)
+                        continue
+                    logger.warning("SSE AI service HTTP error %s", status_code)
+                    yield _sse_event({"error": f"AI service returned HTTP error {status_code}"})
+                    return
+                except httpx.RequestError as exc:
+                    logger.warning("SSE AI service connection error: %s", exc)
+                    yield _sse_event({"error": f"Failed to connect to AI service: {exc}"})
+                    return
+                except Exception as exc:
+                    logger.exception("Unexpected error during SSE AI inference: %s", exc)
+                    yield _sse_event({"error": f"Unexpected error calling AI service: {exc}"})
+                    return
 
             parsed = parse_ai_response(full_raw)
-            parsed = await enrich_meta_with_images(parsed)
+            parsed = await enrich_meta_with_images(parsed, context=request.context)
 
             if not meta_started and len(parsed.text) > sent_clean_len:
                 yield _sse_event({"token": parsed.text[sent_clean_len:]})
@@ -336,35 +426,41 @@ async def get_ai_completion(
     }
 
     async with gpu_limiter.acquire_text_slot():
-        try:
-            async with httpx.AsyncClient(timeout=config.QWEN_TIMEOUT) as client:
-                response = await client.post(config.QWEN_API_URL, json=payload)
-                response.raise_for_status()
-                data = response.json()
-                response_text = data.get("response", "")
-        except httpx.TimeoutException as exc:
-            raise HTTPException(
-                status_code=504,
-                detail=f"Timeout waiting for AI inference service ({config.QWEN_TIMEOUT}s): {str(exc)}"
-            )
-        except httpx.HTTPStatusError as exc:
-            raise HTTPException(
-                status_code=503,
-                detail=f"AI service returned HTTP error {exc.response.status_code}: {exc.response.text}"
-            )
-        except httpx.RequestError as exc:
-            raise HTTPException(
-                status_code=503,
-                detail=f"Failed to connect to AI service: {str(exc)}"
-            )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=500,
-                detail=f"Unexpected error calling AI service: {str(exc)}"
-            )
+        for attempt in range(2):
+            try:
+                async with httpx.AsyncClient(timeout=config.QWEN_TIMEOUT) as client:
+                    response = await client.post(config.QWEN_API_URL, json=payload)
+                    response.raise_for_status()
+                    data = response.json()
+                    response_text = data.get("response", "")
+                break
+            except httpx.TimeoutException as exc:
+                raise HTTPException(
+                    status_code=504,
+                    detail=f"Timeout waiting for AI inference service ({config.QWEN_TIMEOUT}s): {str(exc)}"
+                )
+            except httpx.HTTPStatusError as exc:
+                if attempt == 0 and exc.response.status_code in _RETRYABLE_STATUS_CODES:
+                    logger.warning("AI service transient HTTP %s; retrying after %.1fs", exc.response.status_code, OLLAMA_TRANSIENT_RETRY_DELAY)
+                    await asyncio.sleep(OLLAMA_TRANSIENT_RETRY_DELAY)
+                    continue
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"AI service returned HTTP error {exc.response.status_code}: {exc.response.text}"
+                )
+            except httpx.RequestError as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Failed to connect to AI service: {str(exc)}"
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Unexpected error calling AI service: {str(exc)}"
+                )
 
     parsed = parse_ai_response(response_text)
-    parsed = await enrich_meta_with_images(parsed)
+    parsed = await enrich_meta_with_images(parsed, context=request.context)
     return parsed
 
 

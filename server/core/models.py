@@ -148,6 +148,7 @@ class CharacterPayload(BaseModel):
     classId: str = Field(default="knight", max_length=40)
     level: int = Field(default=1, ge=1, le=999)
     avatarUrl: Optional[str] = Field(default="", max_length=2000000)
+    appearance: Optional[str] = Field(default="", max_length=1000)
     description: Optional[str] = Field(default="", max_length=4000)
     stats: Dict[str, int] = Field(default_factory=dict)
     inventory: List[CharacterItem] = []
@@ -294,6 +295,7 @@ class GeneratePortraitRequest(BaseModel):
     name: Optional[str] = Field(default="", max_length=100)
     race: str = Field(default="human", max_length=40)
     classId: str = Field(default="knight", max_length=40)
+    appearance: Optional[str] = Field(default="", max_length=1000)
     description: Optional[str] = Field(default="", max_length=1000)
     seed: Optional[int] = None
     width: int = Field(default=512, ge=256, le=1024)
@@ -305,6 +307,9 @@ class GenerateSceneImageRequest(BaseModel):
     title: Optional[str] = Field(default="", max_length=120)
     subtitle: Optional[str] = Field(default="", max_length=200)
     negative_prompt: Optional[str] = Field(default=None, max_length=1000)
+    hero_avatar_url: Optional[str] = Field(default=None, max_length=500)
+    hero_appearance: Optional[str] = Field(default=None, max_length=1000)
+    hero_in_scene: Optional[bool] = None
     seed: Optional[int] = None
     width: int = Field(default=768, ge=256, le=1024)
     height: int = Field(default=512, ge=256, le=1024)
