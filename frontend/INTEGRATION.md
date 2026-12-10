@@ -29,7 +29,8 @@
 | `POST` | `/api/campaigns/{id}/journal` | `{ message: { role, content } }` — запись хода в `journal.json` |
 | `GET` | `/api/campaigns/{id}/checkpoints` | Список серверных чекпоинтов кампании (до 12 слотов) |
 | `POST` | `/api/campaigns/{id}/checkpoint` | `{ id?, label?, is_auto?, snapshot? }` — серверный снапшот в `camp_{id}/checkpoints/*.json` |
-| `DELETE` | `/api/campaigns/{id}/checkpoints/{cp_id}` | Удаление слота чекпоинта (`204`) |
+| `POST` | `/api/campaigns/{id}/checkpoints/{cp_id}/restore` | Откат серверного `journal.json` и синхронизация `campaign_rev`/`scene_state` к выбранному чекпоинту (только владелец) |
+| `DELETE` | `/api/campaigns/{id}/checkpoints/{cp_id}` | Удаление слота чекпоинта (`204`, только владелец) |
 | `POST` | `/api/rooms` | `{ is_public, name?, campaign_id?, hero_name?, hero_class?, avatar_url? }` |
 | `GET` | `/api/rooms/public` | Обезличенный список открытых комнат: `{ room_code, name, is_public, players_count, max_players, created_at }` |
 | `GET` | `/api/rooms/{code}` | Детали комнаты для участника (`host_player_id`, `my_player_id`, `is_host`, `started`, `players`, `ready_players`, `players_info`, `messages`, `game_messages`, `scene_state`, `campaign_id`; без утечки `user_code`) |
@@ -151,4 +152,4 @@
 
 1. **Полная автономность фронта:** Tailwind (`/assets/vendor/tailwindcss.js`) и шрифты WOFF2 (`/assets/fonts/`, `/css/fonts.css`) лежат локально — интерфейс работает в локальной сети без доступа к интернету.
 2. **Отказоустойчивость генерации сцен:** если ComfyUI недоступен или перегружен, `try_generate_scene_asset` возвращает `None`, и нарративный ход AI Мастера всё равно завершается без ошибки; при ручной генерации портрета (`POST /api/images/generate-portrait`) клиент корректно показывает ошибку `503`/`504` тостом.
-3. **Модель хранения кампаний:** кампании в `data/users/user_{user_code}/campaigns/` привязаны к владельцу (`host_user_code`), тогда как комнаты (`Room`) обеспечивают лобби, готовность игроков, отображение карточек участников (`players_info`) и общий чат лобби с привязкой `campaign_id` хоста.
+3. **Модель хранения и кооператива:** исходные данные кампании в `data/users/user_{user_code}/campaigns/` принадлежат владельцу (`host_user_code`), однако участники активной комнаты (`Room` с привязанным `campaign_id`) имеют легитимный доступ на чтение `GET /api/campaigns/{id}`, запись ходов (`POST /journal`, `POST /api/ai/complete`), сохранение/просмотр чекпоинтов и синхронизацию HP/чата/сцены; изменение настроек (`PATCH`), откат (`/restore`), удаление чекпоинтов и удаление кампании (`DELETE`) разрешены только владельцу. Для ComfyUI при отключённом MagicDNS поддерживается `COMFYUI_FALLBACK_IP` (приоритет адреса: `COMFYUI_API_URL` > `COMFYUI_SERVER_ADDRESS`).

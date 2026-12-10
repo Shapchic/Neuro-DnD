@@ -95,7 +95,9 @@ export const api = {
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({ detail: response.statusText }));
-        throw new Error(formatApiErrorDetail(errorData?.detail, `HTTP ${response.status}`));
+        const apiErr = new Error(formatApiErrorDetail(errorData?.detail, `HTTP ${response.status}`));
+        apiErr.status = response.status;
+        throw apiErr;
       }
 
       if (response.status === 204) return null;
@@ -142,6 +144,11 @@ export const api = {
 
   listServerCheckpoints: (campaignId) =>
     api.fetchJSON(`/campaigns/${campaignId}/checkpoints`),
+
+  restoreServerCheckpoint: (campaignId, checkpointId) =>
+    api.fetchJSON(`/campaigns/${campaignId}/checkpoints/${checkpointId}/restore`, {
+      method: 'POST',
+    }),
 
   deleteServerCheckpoint: (campaignId, checkpointId) =>
     api.fetchJSON(`/campaigns/${campaignId}/checkpoints/${checkpointId}`, {
@@ -218,7 +225,9 @@ export const api = {
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({ detail: response.statusText }));
-        throw new Error(formatApiErrorDetail(errorData?.detail, `HTTP ${response.status}`));
+        const apiErr = new Error(formatApiErrorDetail(errorData?.detail, `HTTP ${response.status}`));
+        apiErr.status = response.status;
+        throw apiErr;
       }
 
       const contentType = (response.headers.get('content-type') || '').toLowerCase();

@@ -238,7 +238,15 @@ async function hydrateCampaignFromServer(campaignId, replaceHistory = false) {
   }));
 
   if (replaceHistory) {
-    state.sceneHistory = mapped;
+    const prevByIdx = new Map();
+    (state.sceneHistory || []).forEach((item, idx) => {
+      if (item?.image) prevByIdx.set(idx, item);
+    });
+    state.sceneHistory = mapped.map((item, idx) => {
+      const prev = prevByIdx.get(idx);
+      const keepImg = prev && prev.role === item.role && prev.content === item.content ? prev.image : null;
+      return keepImg ? { ...item, image: keepImg } : item;
+    });
     return details;
   }
 
@@ -296,9 +304,20 @@ function applyLobbyReadyUi() {
 
   const startBtn = qs('#startGame');
   if (startBtn) {
-    startBtn.disabled = !state.isLobbyReady;
-    startBtn.classList.toggle('opacity-45', !state.isLobbyReady);
-    startBtn.classList.toggle('cursor-not-allowed', !state.isLobbyReady);
+    const room = state.currentRoom;
+    const isRoomHost =
+      !room ||
+      Boolean(room.is_host) ||
+      Boolean(room.host_player_id && room.host_player_id === room.my_player_id);
+    const canStart = isRoomHost ? Boolean(state.isLobbyReady) : Boolean(room?.started);
+    startBtn.disabled = !canStart;
+    startBtn.textContent = isRoomHost
+      ? t('startGame')
+      : room?.started
+      ? t('startGame')
+      : 'Ожидание хоста...';
+    startBtn.classList.toggle('opacity-45', !canStart);
+    startBtn.classList.toggle('cursor-not-allowed', !canStart);
   }
 }
 
@@ -413,11 +432,17 @@ async function pollLobbyRoom(notifyManual = false) {
       }
     }
     if (!state.isRolling && Number(fresh.campaign_rev || 0) !== prevRev && state.currentCampaign?.id) {
-      const prevHistLen = (state.sceneHistory || []).length;
-      await hydrateCampaignFromServer(state.currentCampaign.id, false).catch(() => {});
+      const prevHistSig = JSON.stringify(
+        (state.sceneHistory || []).filter((h) => h.role !== 'system').map((h) => [h.role, h.content])
+      );
+      await hydrateCampaignFromServer(state.currentCampaign.id, true).catch(() => {});
       applySharedRoomSceneState(fresh);
-      if ((state.sceneHistory || []).length !== prevHistLen) {
+      const nextHistSig = JSON.stringify(
+        (state.sceneHistory || []).filter((h) => h.role !== 'system').map((h) => [h.role, h.content])
+      );
+      if (nextHistSig !== prevHistSig) {
         needsGamePanelRefresh = true;
+        saveCampaignCheckpoint(state.currentCampaign.id, { isAuto: true });
       }
     }
 
@@ -427,7 +452,28 @@ async function pollLobbyRoom(notifyManual = false) {
         activeUpdateGamePanels();
       }
     }
-  } catch {
+  } catch (err) {
+    if (err && (err.status === 404 || err.status === 403)) {
+      stopLobbyPolling();
+      const wasGame = activePage === 'game';
+      state.currentRoom = null;
+      state.isLobbyReady = false;
+      state.lobbyMessages = [];
+      if (wasGame) {
+        state.currentCampaign = null;
+        resetCampaignSessionState();
+      }
+      saveActiveSession();
+      showToast(
+        err.status === 404
+          ? 'Комната была закрыта хостом.'
+          : 'Вы больше не являетесь участником этой комнаты.',
+        'info',
+        3500
+      );
+      go('landing');
+      return;
+    }
     if (notifyManual && activePage === 'lobby') {
       showToast('Не удалось обновить комнату.', 'error');
     }
@@ -877,6 +923,9 @@ async function handleSelectCampaign(campaignId, checkpointId = null) {
     const activeHero = getActiveHero();
     if (state.user && activeHero?.id) {
       api.updateCharacter(activeHero.id, activeHero).catch(() => {});
+    }
+    if (checkpointId && state.user) {
+      await api.restoreServerCheckpoint(found.id, checkpointId).catch(() => {});
     }
   } else {
     // Очищаем состояние предыдущей кампании и подгружаем серверный журнал, если локального чекпоинта нет
@@ -1505,6 +1554,47 @@ function bindEvents() {
     updateGamePanels();
   });
 
+  const performCheckpointRollback = async (campId, cpId, toastPrefix = 'Откат') => {
+    const restored = restoreCampaignCheckpoint(campId, cpId);
+    if (!restored) return null;
+    persistCharacters();
+    const activeHero = getActiveHero();
+    if (state.user && activeHero?.id) {
+      api.updateCharacter(activeHero.id, activeHero).catch(() => {});
+    }
+    const isRoomOwner = !state.currentRoom || state.currentRoom.is_host !== false;
+    if (state.user && isRoomOwner) {
+      await api.restoreServerCheckpoint(campId, restored.id || cpId).catch((err) => {
+        if (err && err.status === 403) {
+          showToast('Серверный журнал может откатить только владелец кампании.', 'info');
+        }
+      });
+    }
+    if (state.user && state.currentRoom?.room_code) {
+      const heroMeta = getActiveHeroRoomMeta() || {};
+      const freshRoom = await api
+        .syncRoomState(state.currentRoom.room_code, {
+          ...heroMeta,
+          scene_image: state.currentSceneImage || null,
+          scene_caption: state.currentSceneCaption || null,
+          location_name: state.currentLocationName || null,
+          active_enemy: state.activeEnemyVisual || null,
+          initiative: Array.isArray(state.initiativeOrder) ? state.initiativeOrder : [],
+          pending_check: state.pendingCheck || null,
+          bump_revision: false,
+        })
+        .catch(() => null);
+      if (freshRoom) {
+        state.currentRoom = freshRoom;
+      }
+    }
+    saveActiveSession();
+    sound.playConfirm();
+    showToast(`${toastPrefix} к «${restored.label || 'чекпоинту'}» выполнен.`, 'success');
+    updateGamePanels();
+    return restored;
+  };
+
   const openCheckpointsForActive = async () => {
     const campId = state.currentCampaign?.id;
     if (!campId) {
@@ -1530,17 +1620,8 @@ function bindEvents() {
         showToast('Чекпоинт сохранён.', 'success');
         updateGamePanels();
       },
-      onRollback: (cpId) => {
-        const restored = restoreCampaignCheckpoint(campId, cpId);
-        if (!restored) return;
-        persistCharacters();
-        const activeHero = getActiveHero();
-        if (state.user && activeHero?.id) {
-          api.updateCharacter(activeHero.id, activeHero).catch(() => {});
-        }
-        sound.playConfirm();
-        showToast(`Откат к «${restored.label || 'чекпоинту'}» выполнен.`, 'success');
-        updateGamePanels();
+      onRollback: async (cpId) => {
+        await performCheckpointRollback(campId, cpId, 'Откат');
       },
       onDelete: (cpId) => {
         if (state.user) api.deleteServerCheckpoint(campId, cpId).catch(() => {});
@@ -1561,18 +1642,9 @@ function bindEvents() {
     openDeathOverlay({
       heroName: hero?.name || '',
       canRollback: Boolean(aliveCp),
-      onRollback: () => {
+      onRollback: async () => {
         if (!campId || !aliveCp) return;
-        const restored = restoreCampaignCheckpoint(campId, aliveCp.id);
-        if (!restored) return;
-        persistCharacters();
-        const activeHero = getActiveHero();
-        if (state.user && activeHero?.id) {
-          api.updateCharacter(activeHero.id, activeHero).catch(() => {});
-        }
-        sound.playConfirm();
-        showToast(`Возвращение к костру: «${restored.label || 'чекпоинт'}».`, 'success');
-        updateGamePanels();
+        await performCheckpointRollback(campId, aliveCp.id, 'Возвращение к костру');
       },
       onOpenCheckpoints: cps.length > 0 ? openCheckpointsForActive : null,
       onStay: () => {},
