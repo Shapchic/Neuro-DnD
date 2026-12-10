@@ -359,6 +359,38 @@ async def list_campaign_checkpoints(
     return items[:12]
 
 
+def _coerce_restored_journal_entries(raw_items: list) -> list[Message]:
+    entries: list[Message] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        content = str(item.get("content") or "").strip()
+        if role not in ("user", "assistant", "system") or not content:
+            continue
+        ts = item.get("timestamp")
+        if ts is not None:
+            try:
+                entries.append(Message(role=role, content=content, timestamp=ts))
+                continue
+            except (ValueError, TypeError):
+                pass
+        entries.append(Message(role=role, content=content))
+    return entries
+
+
+def _coerce_restored_journal(raw_journal: Any, snapshot: Optional[dict]) -> CampaignJournal:
+    if isinstance(raw_journal, dict) and isinstance(raw_journal.get("entries"), list):
+        try:
+            return CampaignJournal(**raw_journal)
+        except (ValueError, TypeError) as exc:
+            logger.warning("Normalizing legacy/invalid journal entries during restore: %s", exc)
+            return CampaignJournal(entries=_coerce_restored_journal_entries(raw_journal["entries"]))
+    if snapshot and isinstance(snapshot.get("sceneHistory"), list):
+        return CampaignJournal(entries=_coerce_restored_journal_entries(snapshot["sceneHistory"]))
+    return CampaignJournal(entries=[])
+
+
 @router.post("/{campaign_id}/checkpoints/{checkpoint_id}/restore", response_model=RestoreCheckpointResponse)
 async def restore_campaign_checkpoint(
     campaign_id: str,
@@ -385,22 +417,13 @@ async def restore_campaign_checkpoint(
 
     snapshot = cp_data.get("snapshot") if isinstance(cp_data.get("snapshot"), dict) else None
     raw_journal = cp_data.get("journal")
-    if isinstance(raw_journal, dict) and isinstance(raw_journal.get("entries"), list):
-        restored_journal = CampaignJournal(**raw_journal)
-    elif snapshot and isinstance(snapshot.get("sceneHistory"), list):
-        entries = []
-        for item in snapshot["sceneHistory"]:
-            if not isinstance(item, dict):
-                continue
-            role = str(item.get("role") or "").strip().lower()
-            content = str(item.get("content") or "").strip()
-            if role in ("user", "assistant", "system") and content:
-                entries.append(Message(role=role, content=content))
-        restored_journal = CampaignJournal(entries=entries)
-    else:
-        restored_journal = CampaignJournal(entries=[])
+    restored_journal = _coerce_restored_journal(raw_journal, snapshot)
 
     await storage.update_json_async(journal_path, lambda _: restored_journal.model_dump())
+
+    # Remove stale auto-checkpoint on restore to a specific slot so future Continue won't load reverted turns
+    if checkpoint_id != "cp_auto":
+        await _remove_checkpoint_file_with_lock(checkpoints_dir / "cp_auto.json")
 
     # Synchronize active rooms linked to this campaign so party members receive the rollback cleanly
     target_camp = str(campaign_id)

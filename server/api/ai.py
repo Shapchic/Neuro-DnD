@@ -79,7 +79,7 @@ def parse_ai_response(response_text: str) -> AICompleteResponse:
     from the structured JSON metadata block.
     """
     json_block_match = re.search(
-        r"```(?:[ \t]*json)?[ \t]*\r?\n?({.*?})\r?\n?[ \t]*```",
+        r"```(?:[ \t]*json)?[ \t]*\r?\n?[ \t]*({.*?})\r?\n?[ \t]*```",
         response_text,
         re.DOTALL | re.IGNORECASE,
     )

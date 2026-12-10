@@ -2168,3 +2168,125 @@ async def test_leave_room_cleans_player_heroes(isolated_env):
     assert guest_code not in raw_after["players"]
     assert guest_code not in raw_after["player_heroes"]
     assert host_code in raw_after["player_heroes"]
+
+
+def test_parse_ai_response_with_indented_json_and_sse(client: TestClient):
+    from server.api.ai import parse_ai_response
+
+    raw_indented = 'Зал перед вами.\n```json\n   \t{"location": "Тронный зал", "hp_delta": -2}\n  ```'
+    parsed = parse_ai_response(raw_indented)
+    assert parsed.text == "Зал перед вами."
+    assert parsed.meta == {"location": "Тронный зал", "hp_delta": -2}
+
+    user_code, _ = _register_user(client, "IndentTester", "indent@lordran.org")
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": user_code},
+        json={"name": "Indent Keep", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+
+    class IndentedStreamResponse:
+        status_code = 200
+        def raise_for_status(self): pass
+        async def aiter_lines(self):
+            for chunk in ("Зал перед вами.\n", "```json\n", '   {"location": "Тронный зал"}\n', "```"):
+                yield json.dumps({"response": chunk, "done": False})
+            yield json.dumps({"response": "", "done": True})
+
+    class StreamCtx:
+        async def __aenter__(self): return IndentedStreamResponse()
+        async def __aexit__(self, *a): return False
+
+    class FakeClient:
+        def __init__(self, timeout=None): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        def stream(self, method, url, json=None): return StreamCtx()
+
+    with patch("httpx.AsyncClient", new=FakeClient), \
+         patch("server.api.ai.try_generate_scene_asset", new=AsyncMock(return_value=None)):
+        resp = client.post(
+            "/api/ai/complete",
+            headers={"X-User-Code": user_code, "Accept": "text/event-stream"},
+            json={
+                "campaign_id": camp["id"],
+                "messages": [{"role": "user", "content": "Войти в зал"}],
+                "context": {"location": "Порог", "has_scene_image": True},
+            },
+        )
+
+    assert resp.status_code == 200
+    events = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
+    streamed = "".join(e["token"] for e in events if "token" in e)
+    assert "{" not in streamed
+    done_ev = next(e for e in events if e.get("done") is True)
+    assert done_ev["text"] == "Зал перед вами."
+    assert done_ev["meta"] == {"location": "Тронный зал"}
+
+
+def test_checkpoint_restore_handles_legacy_invalid_journal_and_clears_cp_auto(client: TestClient):
+    from server.core import storage
+
+    host_code, _ = _register_user(client, "LegacyKeeper", "legacycp@lordran.org")
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": host_code},
+        json={"name": "Legacy Ruins", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+    camp_id = camp["id"]
+
+    # Create manual checkpoint + stale auto checkpoint
+    r_cp = client.post(
+        f"/api/campaigns/{camp_id}/checkpoint",
+        headers={"X-User-Code": host_code},
+        json={"id": "cp_legacy", "label": "Legacy Point", "is_auto": False},
+    )
+    assert r_cp.status_code == 200
+    r_auto = client.post(
+        f"/api/campaigns/{camp_id}/checkpoint",
+        headers={"X-User-Code": host_code},
+        json={"id": "cp_auto", "label": "Auto Future", "is_auto": True},
+    )
+    assert r_auto.status_code == 200
+
+    # Inject invalid/legacy entries into cp_legacy.json on disk
+    cp_dir = storage.get_campaign_checkpoints_dir(host_code, camp_id)
+    cp_file = cp_dir / "cp_legacy.json"
+    cp_data = json.loads(cp_file.read_text(encoding="utf-8"))
+    cp_data["journal"] = {
+        "entries": [
+            {"role": "unknown_role", "content": "Drop me"},
+            {"role": "user", "content": "   "},
+            {"role": "assistant", "content": "Valid recovered step", "timestamp": "not-a-timestamp"},
+        ]
+    }
+    cp_file.write_text(json.dumps(cp_data), encoding="utf-8")
+
+    # Restore must normalize safely (200 OK instead of 500) AND clean up stale cp_auto
+    r_restore = client.post(
+        f"/api/campaigns/{camp_id}/checkpoints/cp_legacy/restore",
+        headers={"X-User-Code": host_code},
+    )
+    assert r_restore.status_code == 200, r_restore.text
+    entries = r_restore.json()["journal"]["entries"]
+    assert len(entries) == 1
+    assert entries[0]["role"] == "assistant"
+    assert entries[0]["content"] == "Valid recovered step"
+
+    assert not (cp_dir / "cp_auto.json").exists()
+    cp_ids = [c["id"] for c in client.get(f"/api/campaigns/{camp_id}/checkpoints", headers={"X-User-Code": host_code}).json()]
+    assert "cp_auto" not in cp_ids
+
+
+def test_resolve_comfy_target_ignores_empty_fallback_ip(monkeypatch):
+    import socket
+    import image as comfy_image
+
+    monkeypatch.setenv("COMFYUI_FALLBACK_IP", "")
+    monkeypatch.setattr(comfy_image.socket, "getaddrinfo", lambda *a, **kw: (_ for _ in ()).throw(socket.gaierror("DNS fail")))
+
+    http_base, ws_base, headers, is_https = comfy_image._resolve_comfy_target("mrskele.tail5c1221.ts.net")
+    assert http_base == "https://mrskele.tail5c1221.ts.net"
+    assert ws_base == "wss://mrskele.tail5c1221.ts.net"
+    assert headers == {}
+    assert is_https is True

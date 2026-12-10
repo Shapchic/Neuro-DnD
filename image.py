@@ -27,7 +27,7 @@ load_dotenv()
 # Адрес сервера берется из переменных окружения COMFYUI_API_URL / COMFYUI_SERVER_ADDRESS
 SERVER_ADDRESS = os.getenv("COMFYUI_SERVER_ADDRESS", "mrskele.tail5c1221.ts.net")
 COMFYUI_FALLBACK_HOST = "mrskele.tail5c1221.ts.net"
-COMFYUI_FALLBACK_IP = os.getenv("COMFYUI_FALLBACK_IP", "100.126.92.69")
+COMFYUI_FALLBACK_IP = os.getenv("COMFYUI_FALLBACK_IP", "100.126.92.69").strip()
 
 
 def _resolve_comfy_target(server_address: str | None = None) -> tuple[str, str, dict[str, str], bool]:
@@ -55,8 +55,13 @@ def _resolve_comfy_target(server_address: str | None = None) -> tuple[str, str, 
     try:
         socket.getaddrinfo(hostname, port or (443 if is_https else 80), type=socket.SOCK_STREAM)
     except socket.gaierror:
-        if hostname == COMFYUI_FALLBACK_HOST or os.getenv("COMFYUI_FALLBACK_IP"):
-            connect_host = COMFYUI_FALLBACK_IP
+        fallback_ip = (
+            os.getenv("COMFYUI_FALLBACK_IP", "").strip()
+            if "COMFYUI_FALLBACK_IP" in os.environ
+            else COMFYUI_FALLBACK_IP
+        )
+        if fallback_ip and (hostname == COMFYUI_FALLBACK_HOST or "COMFYUI_FALLBACK_IP" in os.environ):
+            connect_host = fallback_ip
 
     connect_netloc = f"{connect_host}:{port}" if port else connect_host
     headers = {"Host": orig_netloc} if connect_host != hostname else {}
