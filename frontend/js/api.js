@@ -243,8 +243,8 @@ export const api = {
       let finalImages = null;
 
       const stripTrailingMetaBlock = (raw) => {
-        const idx = raw.indexOf('```json');
-        return idx >= 0 ? raw.slice(0, idx).trimEnd() : raw;
+        const m = raw.match(/```(?:[ \t]*json)?[ \t]*(?:\r?\n[ \t]*\{|\{)/i);
+        return m ? raw.slice(0, m.index).trimEnd() : raw;
       };
 
       const processLine = (line) => {
@@ -291,10 +291,10 @@ export const api = {
       }
       if (buffer.trim()) processLine(buffer);
 
-      // Если сервер слал сырой текст модели с ```json ... ``` блоком в конце — вырезаем meta
+      // Если сервер слал сырой текст модели с ```json / ``` блоком в конце — вырезаем meta
       let cleanText = fullText;
       if (!finalMeta) {
-        const m = fullText.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+        const m = fullText.match(/```(?:[ \t]*json)?[ \t]*\r?\n?([\s\S]*?)\r?\n?[ \t]*```/i);
         if (m) {
           cleanText = fullText.replace(m[0], '').trim();
           try {
@@ -345,10 +345,16 @@ export const api = {
   toggleRoomReady: (roomCode, payload = {}) =>
     api.fetchJSON(`/rooms/${roomCode}/ready`, { method: 'POST', body: payload }),
 
-  sendRoomChat: (roomCode, text, sender = null) =>
+  startRoomGame: (roomCode, heroMeta = null) =>
+    api.fetchJSON(`/rooms/${roomCode}/start`, { method: 'POST', body: heroMeta || {} }),
+
+  syncRoomState: (roomCode, payload = {}) =>
+    api.fetchJSON(`/rooms/${roomCode}/state`, { method: 'POST', body: payload }),
+
+  sendRoomChat: (roomCode, text, sender = null, channel = 'lobby') =>
     api.fetchJSON(`/rooms/${roomCode}/chat`, {
       method: 'POST',
-      body: sender ? { text, sender } : { text },
+      body: { text, ...(sender ? { sender } : {}), channel },
     }),
 
   leaveRoom: (roomCode) =>

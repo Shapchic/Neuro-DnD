@@ -136,12 +136,15 @@ export async function generateCurrentSceneIllustration({ randomize = false, onDo
       : null;
   const heroNameLower = String(activeHero?.name || '').trim().toLowerCase();
   const lowerScene = rawScene.toLowerCase();
+  const escapedHeroName = heroNameLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const heroNameRe =
+    heroNameLower.length >= 2
+      ? new RegExp(`(?:^|[^a-zа-яё0-9_])${escapedHeroName}(?:$|[^a-zа-яё0-9_])`, 'i')
+      : null;
   const HERO_IN_SCENE_RE =
-    /(?:^|[\s,.!?;:«"'(])(ты|тебя|тебе|тобой|твой|твоя|твоё|твое|твои|герой|героя|персонаж|персонажа|путник|искатель|you|your|yourself|hero|character|adventurer|protagonist)(?:$|[\s,.!?;:»"')])/i;
+    /(?:^|[\s,.!?;:«"'(])(ты|тебя|тебе|тобой|твой|твоя|твоё|твое|твои|герой|героя|герою|персонаж|персонажа|путник|искатель|you|your|yourself|hero|character|adventurer|protagonist)(?:$|[\s,.!?;:»"')])/i;
   const heroInScene = Boolean(
-    activeHero &&
-      ((heroNameLower.length >= 2 && lowerScene.includes(heroNameLower)) ||
-        HERO_IN_SCENE_RE.test(lowerScene))
+    activeHero && ((heroNameRe && heroNameRe.test(lowerScene)) || HERO_IN_SCENE_RE.test(lowerScene))
   );
 
   sceneIllustrationInFlight = true;
@@ -171,6 +174,13 @@ export async function generateCurrentSceneIllustration({ randomize = false, onDo
       const cp = saveCampaignCheckpoint();
       if (cp && state.user && state.currentCampaign?.id) {
         api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(cp)).catch(() => {});
+      }
+      if (state.user && state.currentRoom?.room_code) {
+        api.syncRoomState(state.currentRoom.room_code, {
+          scene_image: res.url,
+          scene_caption: state.currentSceneCaption || title,
+          location_name: state.currentLocationName || title,
+        }).catch(() => {});
       }
       if (typeof onDone === 'function') onDone(res);
       return res;
@@ -467,15 +477,61 @@ export async function rollDice(sides, onUpdate, isPrivate = false, checkContext 
   }
 }
 
-export function sendChatMessage(text, onUpdate) {
+export function syncGameMessagesFromRoom(room) {
+  const serverList = Array.isArray(room?.game_messages) ? room.game_messages : [];
+  if (serverList.length === 0) return false;
+  if (!Array.isArray(state.chatMessages)) state.chatMessages = [];
+  const seenKeys = new Set(state.chatMessages.map((m) => m._gmKey).filter((k) => k !== undefined));
+  let added = false;
+  serverList.forEach((m, idx) => {
+    const key = `gm_${idx}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    state.chatMessages.push({
+      id: `gm_${idx}_${m.timestamp || ''}`,
+      _gmKey: key,
+      text: m.text || '',
+      sender: m.sender || 'Игрок',
+      timestamp: m.timestamp || '',
+    });
+    added = true;
+  });
+  return added;
+}
+
+export async function sendChatMessage(text, onUpdate) {
   const message = text.trim();
   if (!message) return;
 
   const activeHero = getActiveHero();
+  const senderName = activeHero?.name || state.user?.username || 'Игрок';
+
+  if (state.user && state.currentRoom?.room_code) {
+    try {
+      const res = await api.sendRoomChat(state.currentRoom.room_code, message, senderName, 'game');
+      if (res?.room) {
+        state.currentRoom = res.room;
+        syncGameMessagesFromRoom(res.room);
+      } else if (res?.message) {
+        state.chatMessages.push({
+          id: Date.now(),
+          text: res.message.text,
+          sender: res.message.sender || senderName,
+          timestamp: res.message.timestamp || nowTime(),
+        });
+      }
+      saveActiveSession();
+      onUpdate();
+      return;
+    } catch {
+      // Fall through to local message if room request fails
+    }
+  }
+
   state.chatMessages.push({
     id: Date.now(),
     text: message,
-    sender: activeHero?.name || state.user?.username || 'Игрок',
+    sender: senderName,
     timestamp: nowTime(),
   });
   saveActiveSession();
@@ -587,6 +643,31 @@ export async function sendAction(text, onUpdate) {
     const cp = saveCampaignCheckpoint();
     if (cp && state.user && state.currentCampaign?.id) {
       api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(cp)).catch(() => {});
+    }
+    if (state.user && state.currentRoom?.room_code) {
+      const maxHp = activeHero ? computeMaxHp(activeHero.classId, activeHero.stats) : 20;
+      const curHp = state.heroCurrentHp !== null ? Math.max(0, Math.min(maxHp, state.heroCurrentHp)) : maxHp;
+      api
+        .syncRoomState(state.currentRoom.room_code, {
+          hero_name: activeHero?.name || null,
+          hero_class: activeHero ? getClassName(activeHero.classId) : null,
+          avatar_url: activeHero?.avatarUrl || null,
+          hp: curHp,
+          max_hp: maxHp,
+          scene_image: state.currentSceneImage || null,
+          scene_caption: state.currentSceneCaption || null,
+          location_name: state.currentLocationName || null,
+          active_enemy: state.activeEnemyVisual || null,
+          initiative: Array.isArray(state.initiativeOrder) ? state.initiativeOrder : [],
+          pending_check: state.pendingCheck || null,
+        })
+        .then((fresh) => {
+          if (fresh) {
+            state.currentRoom = fresh;
+            saveActiveSession();
+          }
+        })
+        .catch(() => {});
     }
     onUpdate();
   }
@@ -829,13 +910,15 @@ export function renderJournalMarkup() {
 }
 
 export function renderPlayers() {
-  const players = state.currentRoom?.players || [];
+  const room = state.currentRoom;
+  const infoList = Array.isArray(room?.players_info) ? room.players_info : [];
+  const players = infoList.length > 0 ? infoList : (room?.players || []);
   if (players.length === 0) return '';
 
   const infoMap = new Map(
-    (Array.isArray(state.currentRoom?.players_info) ? state.currentRoom.players_info : [])
-      .filter((p) => p && p.user_code)
-      .map((p) => [p.user_code, p])
+    infoList
+      .filter((p) => p && p.player_id)
+      .map((p) => [p.player_id, p])
   );
   const activeHero = getActiveHero();
 
@@ -846,14 +929,18 @@ export function renderPlayers() {
         ${players
           .map((raw) => {
             const isObj = typeof raw === 'object' && raw !== null;
-            const userCode = isObj ? raw.user_code : raw;
-            const info = userCode ? infoMap.get(userCode) : null;
-            const isMe = isObj ? Boolean(raw.is_me) : Boolean(state.user?.user_code && userCode === state.user.user_code);
+            const playerId = isObj ? raw.player_id : raw;
+            const info = (isObj ? raw : null) || (playerId ? infoMap.get(playerId) : null);
+            const isMe = Boolean(
+              info?.is_me ||
+                (isObj && raw.is_me) ||
+                (room?.my_player_id && playerId && playerId === room.my_player_id)
+            );
 
-            let name = isMe ? t('you') : isObj ? raw.name : info?.hero_name || info?.username || 'Спутник';
-            let cls = (isObj && raw.class) || info?.hero_class || 'Странник';
-            let maxHp = isObj && typeof raw.max_hp === 'number' && raw.max_hp > 0 ? raw.max_hp : 20;
-            let hp = isObj && typeof raw.hp === 'number' ? raw.hp : maxHp;
+            let name = isMe ? t('you') : info?.hero_name || info?.username || (isObj ? raw.name : null) || 'Спутник';
+            let cls = info?.hero_class || (isObj && raw.class) || 'Странник';
+            let maxHp = typeof info?.max_hp === 'number' && info.max_hp > 0 ? info.max_hp : 20;
+            let hp = typeof info?.hp === 'number' ? Math.max(0, Math.min(maxHp, info.hp)) : maxHp;
 
             if (isMe && activeHero) {
               name = `${activeHero.name} (${t('you')})`;

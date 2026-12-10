@@ -6,6 +6,7 @@ import {
   deleteCampaignCheckpointSlot,
 } from '../state.js';
 import { t, HERO_SCENES } from '../i18n.js';
+import { api } from '../api.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -323,6 +324,9 @@ export function openSettingsModal(onChange) {
     r.addEventListener('change', (e) => {
       state.language = e.target.value;
       saveLanguagePreference();
+      if (state.user) {
+        api.updateUserSettings(state.theme, state.language).catch(() => {});
+      }
       close();
       onChange();
     });

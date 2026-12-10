@@ -32,10 +32,12 @@
 | `DELETE` | `/api/campaigns/{id}/checkpoints/{cp_id}` | Удаление слота чекпоинта (`204`) |
 | `POST` | `/api/rooms` | `{ is_public, name?, campaign_id?, hero_name?, hero_class?, avatar_url? }` |
 | `GET` | `/api/rooms/public` | Обезличенный список открытых комнат: `{ room_code, name, is_public, players_count, max_players, created_at }` |
-| `GET` | `/api/rooms/{code}` | Детали комнаты для участника (`players`, `ready_players`, `players_info`, `messages`, `campaign_id`; поллинг лобби каждые 3.5 сек) |
-| `POST` | `/api/rooms/join` | `{ room_code, hero_name?, hero_class?, avatar_url? }` |
-| `POST` | `/api/rooms/{code}/ready` | `{ ready?, hero_name?, hero_class?, avatar_url? }` — статус готовности игрока |
-| `POST` | `/api/rooms/{code}/chat` | `{ text, sender? }` — сообщение в чат лобби |
+| `GET` | `/api/rooms/{code}` | Детали комнаты для участника (`host_player_id`, `my_player_id`, `is_host`, `started`, `players`, `ready_players`, `players_info`, `messages`, `game_messages`, `scene_state`, `campaign_id`; без утечки `user_code`) |
+| `POST` | `/api/rooms/join` | `{ room_code, hero_name?, hero_class?, avatar_url?, hp?, max_hp? }` |
+| `POST` | `/api/rooms/{code}/ready` | `{ ready?, hero_name?, hero_class?, avatar_url?, hp?, max_hp? }` — статус готовности игрока |
+| `POST` | `/api/rooms/{code}/start` | Запуск похода хостом (`started = true`) для синхронного перехода гостей в игру |
+| `POST` | `/api/rooms/{code}/state` | Синхронизация HP игрока (`hp`, `max_hp`) и общей сцены (`scene_image`, `scene_caption`, `location_name`, `active_enemy`, `initiative`, `pending_check`) |
+| `POST` | `/api/rooms/{code}/chat` | `{ text, sender?, channel?: "lobby" \| "game" }` — сообщение в чат лобби или чат отряда в игре |
 | `POST` | `/api/rooms/{code}/leave` | Выход из комнаты; при выходе хоста или последнего участника комната закрывается и удаляется |
 | `POST` | `/api/dice/roll` | `{ sides }` (допустимы `2..100`) → `{ sides, result, parts? }` |
 | `POST` | `/api/ai/complete` | `{ campaign_id, messages, context }` → SSE (`text/event-stream`) или JSON (`AICompleteResponse`) |
