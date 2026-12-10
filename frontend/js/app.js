@@ -180,7 +180,7 @@ function getActiveHeroRoomMeta() {
   };
 }
 
-function applySharedRoomSceneState(room) {
+function applySharedRoomSceneState(room, isRollback = false) {
   const ss = room?.scene_state;
   if (!ss || typeof ss !== 'object') return false;
   let changed = false;
@@ -192,10 +192,41 @@ function applySharedRoomSceneState(room) {
       changed = true;
     }
   }
+  const hasVisitedList = Array.isArray(ss.visited_locations);
+  if (hasVisitedList) {
+    const cleanedVisited = ss.visited_locations
+      .filter((loc) => loc && typeof loc === 'object' && String(loc.name || '').trim())
+      .slice(-20)
+      .map((loc) => ({
+        name: String(loc.name).trim(),
+        time: loc.time || '',
+        visits: Number(loc.visits) || 1,
+      }));
+    if (JSON.stringify(cleanedVisited) !== JSON.stringify(state.visitedLocations || [])) {
+      state.visitedLocations = cleanedVisited;
+      changed = true;
+    }
+  }
   if (Object.prototype.hasOwnProperty.call(ss, 'location_name')) {
     const nextLoc = ss.location_name || '';
     if (nextLoc) {
-      if (nextLoc !== state.currentLocationName) {
+      if (hasVisitedList) {
+        if (nextLoc !== state.currentLocationName) {
+          state.currentLocationName = nextLoc;
+          changed = true;
+        }
+      } else if (isRollback) {
+        const list = Array.isArray(state.visitedLocations) ? state.visitedLocations : [];
+        const matchIdx = list.findIndex((loc) => String(loc?.name || '').toLowerCase() === nextLoc.toLowerCase());
+        const trimmed = matchIdx >= 0
+          ? list.slice(0, matchIdx + 1)
+          : [{ name: nextLoc, time: '', visits: 1 }];
+        if (nextLoc !== state.currentLocationName || JSON.stringify(trimmed) !== JSON.stringify(list)) {
+          state.visitedLocations = trimmed;
+          state.currentLocationName = nextLoc;
+          changed = true;
+        }
+      } else if (nextLoc !== state.currentLocationName) {
         recordVisitedLocation(nextLoc);
         changed = true;
       }
@@ -455,15 +486,13 @@ async function pollLobbyRoom(notifyManual = false) {
       }
     }
     if (!state.isRolling && Number(fresh.campaign_rev || 0) !== prevRev && state.currentCampaign?.id) {
-      const prevHistSig = JSON.stringify(
-        (state.sceneHistory || []).filter((h) => h.role !== 'system').map((h) => [h.role, h.content])
-      );
+      const prevNonSys = (state.sceneHistory || []).filter((h) => h.role !== 'system');
+      const prevHistSig = JSON.stringify(prevNonSys.map((h) => [h.role, h.content]));
       await hydrateCampaignFromServer(state.currentCampaign.id, true).catch(() => {});
-      applySharedRoomSceneState(fresh);
-      const nextHistSig = JSON.stringify(
-        (state.sceneHistory || []).filter((h) => h.role !== 'system').map((h) => [h.role, h.content])
-      );
-      if (nextHistSig !== prevHistSig) {
+      const nextNonSys = (state.sceneHistory || []).filter((h) => h.role !== 'system');
+      const nextHistSig = JSON.stringify(nextNonSys.map((h) => [h.role, h.content]));
+      const rolledBack = nextNonSys.length < prevNonSys.length;
+      if (applySharedRoomSceneState(fresh, rolledBack) || nextHistSig !== prevHistSig) {
         needsGamePanelRefresh = true;
         saveCampaignCheckpoint(state.currentCampaign.id, { isAuto: true });
       }
@@ -1338,13 +1367,14 @@ function bindEvents() {
             scene_image: state.currentSceneImage || null,
             scene_caption: state.currentSceneCaption || state.currentCampaign?.name || null,
             location_name: state.currentLocationName || null,
+            visited_locations: Array.isArray(state.visitedLocations) ? state.visitedLocations.slice(-20) : [],
           }).catch(() => {});
         } else {
           api.syncRoomState(state.currentRoom.room_code, getActiveHeroRoomMeta() || {}).catch(() => {});
         }
       }
       const startCp = saveCampaignCheckpoint(state.currentCampaign?.id, { isAuto: true });
-      if (startCp && state.user && state.currentCampaign?.id) {
+      if (startCp && state.user && state.currentCampaign?.id && isHost) {
         api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(startCp)).catch(() => {});
       }
       sound.playChime();
@@ -1579,6 +1609,10 @@ function bindEvents() {
   });
 
   on('saveCheckpointBtn', 'click', () => {
+    if (state.currentRoom && state.currentRoom.is_host === false) {
+      showToast('Сохранение чекпоинта доступно только хосту комнаты.', 'info');
+      return;
+    }
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     state.journalEntries.unshift({ title: 'Чекпоинт у костра сохранён', time });
     saveActiveSession();
@@ -1634,6 +1668,7 @@ function bindEvents() {
           scene_image: state.currentSceneImage || null,
           scene_caption: state.currentSceneCaption || null,
           location_name: state.currentLocationName || null,
+          visited_locations: Array.isArray(state.visitedLocations) ? state.visitedLocations.slice(-20) : [],
           active_enemy: state.activeEnemyVisual || null,
           initiative: Array.isArray(state.initiativeOrder) ? state.initiativeOrder : [],
           pending_check: state.pendingCheck || null,

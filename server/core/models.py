@@ -237,6 +237,7 @@ class RoomStateUpdateRequest(BaseModel):
     scene_image: Optional[str] = Field(default=None, max_length=500)
     scene_caption: Optional[str] = Field(default=None, max_length=200)
     location_name: Optional[str] = Field(default=None, max_length=200)
+    visited_locations: Optional[List[Dict[str, Any]]] = None
     active_enemy: Optional[Dict[str, Any]] = None
     initiative: Optional[List[Dict[str, Any]]] = None
     pending_check: Optional[Dict[str, Any]] = None

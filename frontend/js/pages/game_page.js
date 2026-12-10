@@ -17,6 +17,7 @@ import { escapeHtml } from './shared.js';
 export function gamePage() {
   const camp = state.currentCampaign;
   const room = state.currentRoom;
+  const isRoomHost = !room || room.is_host !== false;
   const activeHero =
     (state.characters || []).find((c) => c.id === state.selectedCharacterId) ||
     (state.characters || [])[0] ||
@@ -106,10 +107,14 @@ export function gamePage() {
             <button type="button" id="openCheckpointsBtn" class="btn-iron !py-2 !px-2.5 sm:!px-3 !text-[10px] sm:!text-[11px]" title="${t('checkpointsBtn')}">
               <span class="hidden sm:inline">${t('checkpointsBtn')} </span>(<span id="checkpointsCountBadge">${cpCount}</span>)
             </button>
-            <button type="button" id="saveCheckpointBtn" class="btn-ember !py-2 !px-2.5 sm:!px-3.5 !text-[10px] sm:!text-[11px]">
+            ${
+              isRoomHost
+                ? `<button type="button" id="saveCheckpointBtn" class="btn-ember !py-2 !px-2.5 sm:!px-3.5 !text-[10px] sm:!text-[11px]">
               <span class="sm:hidden">+ CP</span>
               <span class="hidden sm:inline">${t('saveCheckpoint')}</span>
-            </button>
+            </button>`
+                : ''
+            }
           </div>
         </div>
       </header>

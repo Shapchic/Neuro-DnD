@@ -171,8 +171,9 @@ export async function generateCurrentSceneIllustration({ randomize = false, onDo
       pushSceneImage({ src: res.url, type: 'location', title: res.title || title });
       state.currentSceneImage = res.url;
       saveActiveSession();
+      const isRoomOwner = !state.currentRoom || state.currentRoom.is_host !== false;
       const cp = saveCampaignCheckpoint();
-      if (cp && state.user && state.currentCampaign?.id) {
+      if (cp && state.user && state.currentCampaign?.id && isRoomOwner) {
         api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(cp)).catch(() => {});
       }
       if (state.user && state.currentRoom?.room_code) {
@@ -180,6 +181,7 @@ export async function generateCurrentSceneIllustration({ randomize = false, onDo
           scene_image: res.url,
           scene_caption: state.currentSceneCaption || title,
           location_name: state.currentLocationName || title,
+          visited_locations: Array.isArray(state.visitedLocations) ? state.visitedLocations.slice(-20) : [],
         }).catch(() => {});
       }
       if (typeof onDone === 'function') onDone(res);
@@ -461,8 +463,9 @@ export async function rollDice(sides, onUpdate, isPrivate = false, checkContext 
   }
 
   saveActiveSession();
+  const isRoomOwner = !state.currentRoom || state.currentRoom.is_host !== false;
   const cp = saveCampaignCheckpoint();
-  if (cp && state.user && state.currentCampaign?.id) {
+  if (cp && state.user && state.currentCampaign?.id && isRoomOwner) {
     api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(cp)).catch(() => {});
   }
   onUpdate();
@@ -640,8 +643,9 @@ export async function sendAction(text, onUpdate) {
     }
     state.isRolling = false;
     saveActiveSession();
+    const isRoomOwner = !state.currentRoom || state.currentRoom.is_host !== false;
     const cp = saveCampaignCheckpoint();
-    if (cp && state.user && state.currentCampaign?.id) {
+    if (cp && state.user && state.currentCampaign?.id && isRoomOwner) {
       api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(cp)).catch(() => {});
     }
     if (state.user && state.currentRoom?.room_code) {
@@ -657,6 +661,7 @@ export async function sendAction(text, onUpdate) {
           scene_image: state.currentSceneImage || null,
           scene_caption: state.currentSceneCaption || null,
           location_name: state.currentLocationName || null,
+          visited_locations: Array.isArray(state.visitedLocations) ? state.visitedLocations.slice(-20) : [],
           active_enemy: state.activeEnemyVisual || null,
           initiative: Array.isArray(state.initiativeOrder) ? state.initiativeOrder : [],
           pending_check: state.pendingCheck || null,

@@ -397,7 +397,15 @@ async def sync_room_state(
         )
 
         scene_state = dict(room.get("scene_state") or {})
-        for key in ("scene_image", "scene_caption", "location_name", "active_enemy", "initiative", "pending_check"):
+        for key in (
+            "scene_image",
+            "scene_caption",
+            "location_name",
+            "visited_locations",
+            "active_enemy",
+            "initiative",
+            "pending_check",
+        ):
             if key in raw_fields:
                 scene_state[key] = raw_fields[key]
         room["scene_state"] = scene_state

@@ -2084,7 +2084,11 @@ def test_checkpoint_restore_and_guest_permissions(client: TestClient):
             "id": "cp_turn1",
             "label": "Bonfire 1",
             "is_auto": False,
-            "snapshot": {"currentLocationName": "Bonfire Hall", "currentSceneCaption": "Bonfire Hall"},
+            "snapshot": {
+                "currentLocationName": "Bonfire Hall",
+                "currentSceneCaption": "Bonfire Hall",
+                "visitedLocations": [{"name": "Bonfire Hall", "time": "10:00", "visits": 1}],
+            },
         },
     )
     assert r_cp.status_code == 200
@@ -2103,7 +2107,12 @@ def test_checkpoint_restore_and_guest_permissions(client: TestClient):
 
     rev_before = client.get(f"/api/rooms/{room_code}", headers={"X-User-Code": host_code}).json()["campaign_rev"]
 
-    # Guest cannot restore or delete host checkpoints -> 403
+    # Guest cannot create, restore or delete host checkpoints -> 403
+    assert client.post(
+        f"/api/campaigns/{camp_id}/checkpoint",
+        headers={"X-User-Code": guest_code},
+        json={"id": "cp_guest_try", "label": "Guest Save", "is_auto": False},
+    ).status_code == 403
     assert client.post(
         f"/api/campaigns/{camp_id}/checkpoints/cp_turn1/restore",
         headers={"X-User-Code": guest_code},
@@ -2126,6 +2135,7 @@ def test_checkpoint_restore_and_guest_permissions(client: TestClient):
     room_after = client.get(f"/api/rooms/{room_code}", headers={"X-User-Code": guest_code}).json()
     assert room_after["campaign_rev"] > rev_before
     assert room_after["scene_state"]["location_name"] == "Bonfire Hall"
+    assert room_after["scene_state"]["visited_locations"] == [{"name": "Bonfire Hall", "time": "10:00", "visits": 1}]
 
     # Subsequent turn appends onto reverted journal (old turns do NOT come back)
     client.post(

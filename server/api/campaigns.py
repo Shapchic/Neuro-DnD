@@ -269,8 +269,8 @@ async def save_campaign_checkpoint(
     request: Optional[SaveCheckpointRequest] = Body(default=None),
     user_code: str = Depends(get_current_user_code)
 ):
-    """Saves a snapshot of the current campaign state (meta, journal, and optional client UI snapshot)."""
-    owner_code, _ = await _resolve_campaign_access(campaign_id, user_code, require_owner=False)
+    """Saves a snapshot of the current campaign state (meta, journal, and optional client UI snapshot). Owner only."""
+    owner_code, _ = await _resolve_campaign_access(campaign_id, user_code, require_owner=True)
     campaign_details = await get_campaign_details(campaign_id, user_code)
 
     checkpoints_dir = storage.get_campaign_checkpoints_dir(owner_code, campaign_id)
@@ -438,6 +438,8 @@ async def restore_campaign_checkpoint(
                     scene_state["scene_image"] = snapshot.get("currentSceneImage")
                     scene_state["scene_caption"] = snapshot.get("currentSceneCaption") or ""
                     scene_state["location_name"] = snapshot.get("currentLocationName") or ""
+                    visited = snapshot.get("visitedLocations")
+                    scene_state["visited_locations"] = visited if isinstance(visited, list) else []
                     scene_state["active_enemy"] = snapshot.get("activeEnemyVisual")
                     scene_state["initiative"] = snapshot.get("initiativeOrder") if isinstance(snapshot.get("initiativeOrder"), list) else []
                     scene_state["pending_check"] = snapshot.get("pendingCheck")
