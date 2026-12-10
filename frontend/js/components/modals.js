@@ -168,9 +168,12 @@ export function openPromptModal({
 
 export function openCheckpointsModal(
   campaignId,
-  { campaignName = '', canCreate = false, onCreate, onRollback, onDelete, onListChange } = {}
+  { campaignName = '', canCreate = false, readOnly = false, onCreate, onRollback, onDelete, onListChange } = {}
 ) {
   const { overlay, close } = mountDialog(t('checkpointsBtn'));
+  const isGuestInRoom = Boolean(state.currentRoom && state.currentRoom.is_host === false);
+  const lockMutations = Boolean(readOnly || isGuestInRoom);
+  const effectiveCanCreate = Boolean(canCreate && !lockMutations);
 
   const renderInner = () => {
     const list = listCampaignCheckpoints(campaignId);
@@ -187,7 +190,7 @@ export function openCheckpointsModal(
         </div>
 
         ${
-          canCreate
+          effectiveCanCreate
             ? `
           <form id="newCheckpointForm" class="flex flex-col sm:flex-row gap-2">
             <input id="newCheckpointLabel" type="text" maxlength="160" placeholder="${t('newCheckpointPlaceholder')}" class="ds-input !py-2 !text-sm min-w-0" />
@@ -228,8 +231,8 @@ export function openCheckpointsModal(
                         </div>
 
                         <div class="flex items-center gap-2 shrink-0">
-                          <button type="button" data-cp-rollback="${escapeHtml(cp.id)}" class="btn-ember !py-1.5 !px-3.5 !text-[11px]">${t('rollbackBtn')}</button>
-                          <button type="button" data-cp-delete="${escapeHtml(cp.id)}" class="btn-iron !py-1.5 !px-2.5 !text-[11px] hover:!border-[#b53838] hover:!text-[#e07070]" aria-label="Delete">&times;</button>
+                          <button type="button" data-cp-rollback="${escapeHtml(cp.id)}" class="btn-ember !py-1.5 !px-3.5 !text-[11px] ${lockMutations ? 'opacity-45 cursor-not-allowed' : ''}" ${lockMutations ? 'disabled title="Доступно только хосту комнаты"' : ''}>${t('rollbackBtn')}</button>
+                          <button type="button" data-cp-delete="${escapeHtml(cp.id)}" class="btn-iron !py-1.5 !px-2.5 !text-[11px] ${lockMutations ? 'opacity-45 cursor-not-allowed' : 'hover:!border-[#b53838] hover:!text-[#e07070]'}" ${lockMutations ? 'disabled title="Доступно только хосту комнаты"' : ''} aria-label="Delete">&times;</button>
                         </div>
                       </div>`;
                   })
@@ -261,6 +264,7 @@ export function openCheckpointsModal(
 
     overlay.querySelectorAll('[data-cp-rollback]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (lockMutations) return;
         const cpId = btn.getAttribute('data-cp-rollback');
         close();
         if (onRollback) onRollback(cpId);
@@ -269,6 +273,7 @@ export function openCheckpointsModal(
 
     overlay.querySelectorAll('[data-cp-delete]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (lockMutations) return;
         const cpId = btn.getAttribute('data-cp-delete');
         deleteCampaignCheckpointSlot(campaignId, cpId);
         if (onDelete) onDelete(cpId);

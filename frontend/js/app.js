@@ -11,6 +11,7 @@ import {
   saveCampaignCheckpoint,
   restoreCampaignCheckpoint,
   deleteCampaignCheckpoint,
+  deleteCampaignCheckpointSlot,
   listCampaignCheckpoints,
   buildCheckpointPayload,
   mergeServerCheckpoints,
@@ -184,22 +185,44 @@ function applySharedRoomSceneState(room) {
   if (!ss || typeof ss !== 'object') return false;
   let changed = false;
 
-  if (ss.scene_caption && ss.scene_caption !== state.currentSceneCaption) {
-    state.currentSceneCaption = ss.scene_caption;
-    changed = true;
+  if (Object.prototype.hasOwnProperty.call(ss, 'scene_caption')) {
+    const nextCaption = ss.scene_caption || '';
+    if (nextCaption !== state.currentSceneCaption) {
+      state.currentSceneCaption = nextCaption;
+      changed = true;
+    }
   }
-  if (ss.location_name && ss.location_name !== state.currentLocationName) {
-    recordVisitedLocation(ss.location_name);
-    changed = true;
+  if (Object.prototype.hasOwnProperty.call(ss, 'location_name')) {
+    const nextLoc = ss.location_name || '';
+    if (nextLoc) {
+      if (nextLoc !== state.currentLocationName) {
+        recordVisitedLocation(nextLoc);
+        changed = true;
+      }
+    } else if (state.currentLocationName || (state.visitedLocations && state.visitedLocations.length > 0)) {
+      state.currentLocationName = '';
+      state.visitedLocations = [];
+      changed = true;
+    }
   }
-  if (ss.scene_image && ss.scene_image !== state.currentSceneImage) {
-    pushSceneImage({
-      src: ss.scene_image,
-      type: 'location',
-      title: ss.location_name || ss.scene_caption || 'Сцена',
-    });
-    state.currentSceneImage = ss.scene_image;
-    changed = true;
+  if (Object.prototype.hasOwnProperty.call(ss, 'scene_image')) {
+    const nextImg = ss.scene_image || null;
+    if (nextImg) {
+      if (nextImg !== state.currentSceneImage) {
+        pushSceneImage({
+          src: nextImg,
+          type: 'location',
+          title: ss.location_name || ss.scene_caption || 'Сцена',
+        });
+        state.currentSceneImage = nextImg;
+        changed = true;
+      }
+    } else if (state.currentSceneImage || (state.sceneImages && state.sceneImages.length > 0) || state.activeSceneImageId) {
+      state.currentSceneImage = null;
+      state.activeSceneImageId = null;
+      state.sceneImages = [];
+      changed = true;
+    }
   }
   if (Object.prototype.hasOwnProperty.call(ss, 'active_enemy')) {
     const nextEnemy = ss.active_enemy || null;
@@ -924,8 +947,22 @@ async function handleSelectCampaign(campaignId, checkpointId = null) {
     if (state.user && activeHero?.id) {
       api.updateCharacter(activeHero.id, activeHero).catch(() => {});
     }
-    if (checkpointId && state.user) {
-      await api.restoreServerCheckpoint(found.id, checkpointId).catch(() => {});
+    if (checkpointId) {
+      let srvRestored = false;
+      if (state.user) {
+        await api
+          .restoreServerCheckpoint(found.id, restored.id || checkpointId)
+          .then(() => {
+            srvRestored = true;
+          })
+          .catch(() => {});
+      }
+      if ((restored.id || checkpointId) !== 'cp_auto') {
+        deleteCampaignCheckpointSlot(found.id, 'cp_auto');
+        if (state.user && !srvRestored) {
+          await api.deleteServerCheckpoint(found.id, 'cp_auto').catch(() => {});
+        }
+      }
     }
   } else {
     // Очищаем состояние предыдущей кампании и подгружаем серверный журнал, если локального чекпоинта нет
@@ -1555,22 +1592,41 @@ function bindEvents() {
   });
 
   const performCheckpointRollback = async (campId, cpId, toastPrefix = 'Откат') => {
+    const isRoomOwner = !state.currentRoom || state.currentRoom.is_host !== false;
+    if (!isRoomOwner) {
+      showToast('Откат чекпоинта доступен только хосту комнаты.', 'info');
+      return null;
+    }
+
     const restored = restoreCampaignCheckpoint(campId, cpId);
     if (!restored) return null;
+    const resolvedId = restored.id || cpId;
+
     persistCharacters();
     const activeHero = getActiveHero();
     if (state.user && activeHero?.id) {
       api.updateCharacter(activeHero.id, activeHero).catch(() => {});
     }
-    const isRoomOwner = !state.currentRoom || state.currentRoom.is_host !== false;
-    if (state.user && isRoomOwner) {
-      await api.restoreServerCheckpoint(campId, restored.id || cpId).catch((err) => {
-        if (err && err.status === 403) {
-          showToast('Серверный журнал может откатить только владелец кампании.', 'info');
-        }
-      });
+    let srvRestored = false;
+    if (state.user) {
+      await api
+        .restoreServerCheckpoint(campId, resolvedId)
+        .then(() => {
+          srvRestored = true;
+        })
+        .catch((err) => {
+          if (err && err.status === 403) {
+            showToast('Серверный журнал может откатить только владелец кампании.', 'info');
+          }
+        });
     }
-    if (state.user && state.currentRoom?.room_code) {
+    if (resolvedId !== 'cp_auto') {
+      deleteCampaignCheckpointSlot(campId, 'cp_auto');
+      if (state.user && !srvRestored) {
+        await api.deleteServerCheckpoint(campId, 'cp_auto').catch(() => {});
+      }
+    }
+    if (state.user && state.currentRoom?.room_code && isRoomOwner) {
       const heroMeta = getActiveHeroRoomMeta() || {};
       const freshRoom = await api
         .syncRoomState(state.currentRoom.room_code, {
@@ -1605,9 +1661,11 @@ function bindEvents() {
       const srvList = await api.listServerCheckpoints(campId).catch(() => []);
       mergeServerCheckpoints(campId, srvList);
     }
+    const isRoomOwner = !state.currentRoom || state.currentRoom.is_host !== false;
     openCheckpointsModal(campId, {
       campaignName: state.currentCampaign?.name || '',
-      canCreate: true,
+      canCreate: isRoomOwner,
+      readOnly: !isRoomOwner,
       onCreate: (label) => {
         const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         state.journalEntries.unshift({ title: label ? `Чекпоинт: ${label}` : 'Чекпоинт у костра сохранён', time });
