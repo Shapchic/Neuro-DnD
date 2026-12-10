@@ -198,9 +198,11 @@ async def generate_cached_image_asset(
             "output_dir": config.IMAGES_DIR,
             "filename_prefix": filename_prefix,
             "timeout": config.COMFYUI_TIMEOUT,
+            "check_cache": False,
         }
         if ref_hash and await asyncio.to_thread(reference_image_path.is_file):
             gen_kwargs["reference_image_path"] = reference_image_path
+            gen_kwargs["reference_image_hash"] = ref_hash
 
         paths = await asyncio.to_thread(comfy_image.generate_image, **gen_kwargs)
         if not paths:

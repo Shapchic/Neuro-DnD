@@ -46,12 +46,41 @@ def normalize_master_meta(meta: Optional[Dict[str, Any]]) -> Optional[Dict[str, 
     return normalized
 
 
+_META_FENCE_START_RE = re.compile(r"```(?:[ \t]*json)?[ \t]*(?:\r?\n[ \t]*\{|\{)", re.IGNORECASE)
+_TRAILING_PARTIAL_FENCE_RE = re.compile(
+    r"^`{1,3}(?:[ \t]*(?:j|js|jso|json))?[ \t]*(?:\r?\n[ \t]*)?$",
+    re.IGNORECASE,
+)
+
+
+def _find_stream_meta_split(full_raw: str) -> tuple[Optional[int], int]:
+    """
+    Detects either a confirmed metadata code fence (```json / ```JSON / ``` before `{`)
+    or a trailing partial fence prefix that should be held back from SSE streaming.
+    Returns (confirmed_fence_index_or_None, safe_end_index).
+    """
+    match = _META_FENCE_START_RE.search(full_raw)
+    if match:
+        return match.start(), match.start()
+
+    search_from = max(0, len(full_raw) - 24)
+    last_tick = full_raw.rfind("`", search_from)
+    if last_tick >= 0 and _TRAILING_PARTIAL_FENCE_RE.match(full_raw[last_tick:]):
+        return None, last_tick
+
+    return None, len(full_raw)
+
+
 def parse_ai_response(response_text: str) -> AICompleteResponse:
     """
     Parses raw text from the AI, separating narrative text
     from the structured JSON metadata block.
     """
-    json_block_match = re.search(r"```(?:json)?[ \t]*\r?\n({.*?})\r?\n?[ \t]*```", response_text, re.DOTALL)
+    json_block_match = re.search(
+        r"```(?:[ \t]*json)?[ \t]*\r?\n?({.*?})\r?\n?[ \t]*```",
+        response_text,
+        re.DOTALL | re.IGNORECASE,
+    )
 
     text_content = response_text
     meta_data = None
@@ -333,6 +362,13 @@ async def get_ai_completion(
         # Acquire GPU slot BEFORE returning StreamingResponse so queue timeout raises genuine HTTP 503
         slot_cm = gpu_limiter.acquire_text_slot()
         await slot_cm.__aenter__()
+        slot_released = False
+
+        async def _release_slot_once() -> None:
+            nonlocal slot_released
+            if not slot_released:
+                slot_released = True
+                await slot_cm.__aexit__(None, None, None)
 
         async def sse_generator() -> AsyncGenerator[str, None]:
             full_raw = ""
@@ -357,21 +393,18 @@ async def get_ai_completion(
                                 if token:
                                     full_raw += token
                                     if not meta_started:
-                                        fence_idx = full_raw.find("```json")
-                                        if fence_idx >= 0:
+                                        fence_idx, safe_end = _find_stream_meta_split(full_raw)
+                                        if fence_idx is not None:
                                             meta_started = True
                                             visible = full_raw[:fence_idx].rstrip()
                                             if len(visible) > sent_clean_len:
                                                 delta = visible[sent_clean_len:]
                                                 sent_clean_len = len(visible)
                                                 yield _sse_event({"token": delta})
-                                        else:
-                                            # Keep a 7-char lookbehind so partial "```json" fences are never leaked
-                                            safe_end = max(sent_clean_len, len(full_raw) - 7)
-                                            if safe_end > sent_clean_len:
-                                                delta = full_raw[sent_clean_len:safe_end]
-                                                sent_clean_len = safe_end
-                                                yield _sse_event({"token": delta})
+                                        elif safe_end > sent_clean_len:
+                                            delta = full_raw[sent_clean_len:safe_end]
+                                            sent_clean_len = safe_end
+                                            yield _sse_event({"token": delta})
 
                                 if chunk_obj.get("done"):
                                     break
@@ -398,6 +431,9 @@ async def get_ai_completion(
                     yield _sse_event({"error": f"Unexpected error calling AI service: {exc}"})
                     return
 
+            # Release the text LLM slot BEFORE image generation so ComfyUI never holds text GPU slots
+            await _release_slot_once()
+
             parsed = parse_ai_response(full_raw)
             parsed = await enrich_meta_with_images(parsed, context=request.context)
 
@@ -415,7 +451,11 @@ async def get_ai_completion(
                 done_payload["images"] = parsed.images
             yield _sse_event(done_payload)
 
-        guarded_stream = _SlotGuardedStream(sse_generator(), slot_cm)
+        class _CallbackSlotCM:
+            async def __aexit__(self, exc_type, exc, tb):
+                await _release_slot_once()
+
+        guarded_stream = _SlotGuardedStream(sse_generator(), _CallbackSlotCM())
         try:
             return StreamingResponse(
                 guarded_stream,

@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import ssl
+import time
 import uuid
 import hashlib
 import socket
@@ -23,20 +24,43 @@ if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
 # 1. Загрузка переменных окружения из .env
 load_dotenv()
 
-# Адрес сервера берется из переменной окружения COMFYUI_SERVER_ADDRESS
+# Адрес сервера берется из переменных окружения COMFYUI_API_URL / COMFYUI_SERVER_ADDRESS
 SERVER_ADDRESS = os.getenv("COMFYUI_SERVER_ADDRESS", "mrskele.tail5c1221.ts.net")
-
-# Автоматический DNS-резолвер для хоста Tailscale, если в Windows не включен MagicDNS
-orig_getaddrinfo = socket.getaddrinfo
-
-
-def custom_getaddrinfo(host, port, *args, **kwargs):
-    if host == "mrskele.tail5c1221.ts.net":
-        host = "100.126.92.69"
-    return orig_getaddrinfo(host, port, *args, **kwargs)
+COMFYUI_FALLBACK_HOST = "mrskele.tail5c1221.ts.net"
+COMFYUI_FALLBACK_IP = os.getenv("COMFYUI_FALLBACK_IP", "100.126.92.69")
 
 
-socket.getaddrinfo = custom_getaddrinfo
+def _resolve_comfy_target(server_address: str | None = None) -> tuple[str, str, dict[str, str], bool]:
+    """
+    Resolves ComfyUI HTTP and WebSocket base URLs without mutating global socket.getaddrinfo.
+    Returns (http_base, ws_base, headers, is_https).
+    """
+    raw = (
+        server_address
+        or os.getenv("COMFYUI_API_URL")
+        or os.getenv("COMFYUI_SERVER_ADDRESS")
+        or SERVER_ADDRESS
+    ).strip()
+    if "://" not in raw:
+        raw = f"https://{raw}"
+    parsed = urllib.parse.urlparse(raw)
+    scheme = (parsed.scheme or "https").lower()
+    is_https = scheme == "https"
+    ws_scheme = "wss" if is_https else "ws"
+    hostname = parsed.hostname or SERVER_ADDRESS
+    port = parsed.port
+    orig_netloc = parsed.netloc or hostname
+
+    connect_host = hostname
+    try:
+        socket.getaddrinfo(hostname, port or (443 if is_https else 80), type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        if hostname == COMFYUI_FALLBACK_HOST or os.getenv("COMFYUI_FALLBACK_IP"):
+            connect_host = COMFYUI_FALLBACK_IP
+
+    connect_netloc = f"{connect_host}:{port}" if port else connect_host
+    headers = {"Host": orig_netloc} if connect_host != hostname else {}
+    return f"{scheme}://{connect_netloc}", f"{ws_scheme}://{connect_netloc}", headers, is_https
 
 
 def _file_sha256(path: Path) -> str:
@@ -47,17 +71,25 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _upload_reference_image(server: str, ref_path: Path, ref_hash: str, timeout: float) -> str:
+def _upload_reference_image(
+    http_base: str,
+    ref_path: Path,
+    ref_hash: str,
+    timeout: float,
+    headers: dict[str, str] | None = None,
+    is_https: bool = True,
+) -> str:
     """Uploads a local reference portrait to ComfyUI /upload/image with deterministic filename."""
     ext = ref_path.suffix.lower() or ".png"
     remote_name = f"hero_ref_{ref_hash[:16]}{ext}"
     mime = "image/webp" if ext == ".webp" else "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
     with open(ref_path, "rb") as f:
         resp = requests.post(
-            f"https://{server}/upload/image",
+            f"{http_base}/upload/image",
             files={"image": (remote_name, f, mime)},
             data={"overwrite": "true"},
-            verify=False,
+            headers=headers or {},
+            verify=False if is_https else True,
             timeout=timeout,
         )
     resp.raise_for_status()
@@ -155,42 +187,47 @@ def generate_image(
     server_address: str | None = None,
     timeout: float = 20.0,
     reference_image_path: str | Path | None = None,
+    reference_image_hash: str | None = None,
+    check_cache: bool = True,
 ) -> list[str]:
     """
     Генерирует изображение через ComfyUI API с использованием WebSocket
     и дискового кэширования по хэшу параметров.
     При передаче reference_image_path использует TextEncodeQwenImage21 для сохранения внешности героя.
     """
-    server = server_address or os.getenv("COMFYUI_SERVER_ADDRESS", SERVER_ADDRESS)
+    http_base, ws_base, extra_headers, is_https = _resolve_comfy_target(server_address)
     client_id = str(uuid.uuid4())
+    total_timeout = float(timeout) if timeout is not None and timeout > 0 else 120.0
 
     ref_path: Path | None = None
-    ref_hash: str | None = None
+    ref_hash: str | None = reference_image_hash
     if reference_image_path:
         candidate = Path(reference_image_path)
         if candidate.exists() and candidate.is_file():
             ref_path = candidate
-            ref_hash = _file_sha256(candidate)
+            if not ref_hash:
+                ref_hash = _file_sha256(candidate)
 
     cache_prompt = f"[ref:{ref_hash[:16]}] {prompt}" if ref_hash else prompt
 
-    # 0. Проверяем кэш изображений
-    try:
-        from server.utils import image_cache
-        cached = image_cache.get_cached_image(
-            prompt=cache_prompt,
-            negative_prompt=negative_prompt,
-            seed=seed,
-            width=width,
-            height=height,
-            steps=steps,
-            cfg=cfg,
-        )
-        if cached:
-            print(f"[*] Изображение найдено в кэше: {cached}")
-            return [str(cached)]
-    except Exception as e:
-        print(f"[!] Предупреждение проверки кэша: {e}")
+    # 0. Проверяем кэш изображений (если проверка ещё не выполнена вызывающей стороной)
+    if check_cache:
+        try:
+            from server.utils import image_cache
+            cached = image_cache.get_cached_image(
+                prompt=cache_prompt,
+                negative_prompt=negative_prompt,
+                seed=seed,
+                width=width,
+                height=height,
+                steps=steps,
+                cfg=cfg,
+            )
+            if cached:
+                print(f"[*] Изображение найдено в кэше: {cached}")
+                return [str(cached)]
+        except Exception as e:
+            print(f"[!] Предупреждение проверки кэша: {e}")
 
     # 1. Загружаем схему workflow
     workflow_file = Path(workflow_path)
@@ -205,7 +242,14 @@ def generate_image(
     effective_seed = seed if seed is not None else random.randint(1, 10**15)
 
     if ref_path and ref_hash:
-        remote_ref_name = _upload_reference_image(server, ref_path, ref_hash, timeout=timeout)
+        remote_ref_name = _upload_reference_image(
+            http_base,
+            ref_path,
+            ref_hash,
+            timeout=total_timeout,
+            headers=extra_headers,
+            is_https=is_https,
+        )
         workflow = _build_qwen21_reference_workflow(
             base_workflow=base_workflow,
             ref_image_name=remote_ref_name,
@@ -239,52 +283,84 @@ def generate_image(
                 workflow["6"]["inputs"]["cfg"] = cfg
             workflow["6"]["inputs"]["seed"] = effective_seed
 
-    print(f"[*] Отправка задачи в ComfyUI ({server})...")
+    print(f"[*] Отправка задачи в ComfyUI ({http_base})...")
     print(f"    Промпт: \"{prompt}\"")
     print(f"    Размер: {width}x{height}, Шагов: {steps}")
 
-    ssl_ctx = ssl.create_default_context()
-    ssl_ctx.check_hostname = False
-    ssl_ctx.verify_mode = ssl.CERT_NONE
+    ssl_ctx = None
+    if is_https:
+        ssl_ctx = ssl.create_default_context()
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = ssl.CERT_NONE
 
     # 3. Отправляем задачу в очередь
     p = {"prompt": workflow, "client_id": client_id}
     data = json.dumps(p).encode("utf-8")
+    req_headers = {"Content-Type": "application/json", **extra_headers}
     req = urllib.request.Request(
-        f"https://{server}/prompt",
+        f"{http_base}/prompt",
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers=req_headers,
     )
 
-    prompt_res = json.loads(urllib.request.urlopen(req, context=ssl_ctx, timeout=timeout).read())
+    prompt_res = json.loads(urllib.request.urlopen(req, context=ssl_ctx, timeout=total_timeout).read())
     prompt_id = prompt_res["prompt_id"]
     print(f"[+] Задача отправлена. ID: {prompt_id}. Ждем генерации через WebSocket...")
 
-    # 4. Ждем завершения через WebSocket
-    ws = websocket.WebSocket(sslopt={"cert_reqs": ssl.CERT_NONE})
-    ws.connect(f"wss://{server}/ws?clientId={client_id}", timeout=max(timeout, 120.0))
+    # 4. Ждем завершения через WebSocket с общим deadline
+    deadline = time.monotonic() + total_timeout
+    ws_kwargs = {"sslopt": {"cert_reqs": ssl.CERT_NONE}} if is_https else {}
+    ws = websocket.WebSocket(**ws_kwargs)
+    ws_connect_kwargs = {"timeout": min(total_timeout, 15.0)}
+    if extra_headers:
+        ws_connect_kwargs["header"] = [f"{k}: {v}" for k, v in extra_headers.items()]
+    ws.connect(f"{ws_base}/ws?clientId={client_id}", **ws_connect_kwargs)
 
     try:
         while True:
-            out = ws.recv()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"ComfyUI WebSocket timed out after {total_timeout}s")
+            ws.settimeout(min(remaining, 5.0))
+            try:
+                out = ws.recv()
+            except (websocket.WebSocketTimeoutException, socket.timeout, TimeoutError):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"ComfyUI WebSocket timed out after {total_timeout}s")
+                continue
+
             if isinstance(out, str):
                 message = json.loads(out)
                 if message.get("type") == "executing":
-                    data = message.get("data", {})
-                    if data.get("node") is None and data.get("prompt_id") == prompt_id:
+                    msg_data = message.get("data", {})
+                    if msg_data.get("node") is None and msg_data.get("prompt_id") == prompt_id:
                         print("✅ Генерация завершена!")
                         break
+
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"ComfyUI WebSocket timed out after {total_timeout}s")
     finally:
         ws.close()
 
-    # 5. Получаем историю и скачиваем картинку
-    history_resp = requests.get(f"https://{server}/history/{prompt_id}", verify=False, timeout=timeout)
+    # 5. Получаем историю и скачиваем картинку (напрямую в LRU-кэш без мусорных дублей на диске)
+    history_resp = requests.get(
+        f"{http_base}/history/{prompt_id}",
+        headers=extra_headers,
+        verify=False,
+        timeout=total_timeout,
+    )
     history = history_resp.json()
     prompt_history = history.get(prompt_id, {})
 
-    saved_files = []
-    out_dir = Path(output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    cached_paths = []
+    fallback_paths = []
+
+    try:
+        from server.utils import image_cache
+        cache_enabled = bool(getattr(image_cache.default_cache, "enabled", True))
+    except Exception:
+        image_cache = None
+        cache_enabled = False
 
     for _, node_output in prompt_history.get("outputs", {}).items():
         if "images" in node_output:
@@ -292,38 +368,31 @@ def generate_image(
                 fn = image["filename"]
                 sub = urllib.parse.quote(image.get("subfolder", ""))
                 img_type = urllib.parse.quote(image.get("type", "output"))
-                url = f"https://{server}/view?filename={urllib.parse.quote(fn)}&subfolder={sub}&type={img_type}"
-
-                dest_filename = f"{filename_prefix}_{fn}"
-                save_path = out_dir / dest_filename
+                url = f"{http_base}/view?filename={urllib.parse.quote(fn)}&subfolder={sub}&type={img_type}"
 
                 try:
-                    view_req = urllib.request.Request(url)
-                    img_data = urllib.request.urlopen(view_req, context=ssl_ctx, timeout=timeout).read()
-                    with open(save_path, "wb") as f_out:
-                        f_out.write(img_data)
-                    print(f"✅ Картинка сохранена: {save_path} ({len(img_data)} байт)")
-                    saved_files.append(str(save_path))
+                    view_req = urllib.request.Request(url, headers=extra_headers)
+                    img_data = urllib.request.urlopen(view_req, context=ssl_ctx, timeout=total_timeout).read()
+                    if cache_enabled and image_cache is not None:
+                        cached_path = image_cache.save_to_cache(
+                            prompt=cache_prompt,
+                            image_data=img_data,
+                            negative_prompt=negative_prompt,
+                            seed=seed,
+                            width=width,
+                            height=height,
+                            steps=steps,
+                            cfg=cfg,
+                        )
+                        cached_paths.append(str(cached_path))
+                    else:
+                        out_dir = Path(output_dir)
+                        out_dir.mkdir(parents=True, exist_ok=True)
+                        save_path = out_dir / f"{filename_prefix}_{fn}"
+                        with open(save_path, "wb") as f_out:
+                            f_out.write(img_data)
+                        fallback_paths.append(str(save_path))
                 except Exception as e:
-                    print(f"❌ Ошибка скачивания {fn}: {e}")
+                    print(f"❌ Ошибка скачивания/сохранения {fn}: {e}")
 
-    # Сохраняем сгенерированные файлы в кэш и возвращаем пути в кэше
-    cached_paths = []
-    try:
-        from server.utils import image_cache
-        for sf in saved_files:
-            cached_path = image_cache.save_to_cache(
-                prompt=cache_prompt,
-                image_data=sf,
-                negative_prompt=negative_prompt,
-                seed=seed,
-                width=width,
-                height=height,
-                steps=steps,
-                cfg=cfg,
-            )
-            cached_paths.append(str(cached_path))
-    except Exception as e:
-        print(f"[!] Предупреждение сохранения в кэш: {e}")
-
-    return cached_paths or saved_files
+    return cached_paths or fallback_paths
