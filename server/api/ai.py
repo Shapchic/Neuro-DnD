@@ -138,10 +138,16 @@ def extract_scene_visual_prompt(narrative_text: str, location_name: str = "") ->
 
 
 _HERO_IN_SCENE_HINTS = (
-    "ты ", "ты\n", "тебя", "тебе", "тво", "герой", "персонаж", "маг", "ведьм", "рыцар", "воин",
-    "вор", "лучник", "гоблин", "эльф", "посох", "метл", "клинок", "меч", "щит", "вход", "лети",
-    "you ", "your ", "hero", "character", "wizard", "witch", "knight", "warrior", "sorcerer",
-    "mage", "rogue", "goblin", "elf", "adventurer", "figure", "person",
+    "ты", "тебя", "тебе", "тобой", "твой", "твоя", "твоё", "твое", "твои",
+    "герой", "героя", "герою", "персонаж", "персонажа", "путник", "искатель",
+    "you", "your", "yourself", "hero", "character", "adventurer", "protagonist",
+)
+
+_HERO_IN_SCENE_PATTERN = re.compile(
+    r"(?<![a-zа-яё0-9_])(?:"
+    + "|".join(re.escape(tok) for tok in _HERO_IN_SCENE_HINTS)
+    + r")(?![a-zа-яё0-9_])",
+    re.IGNORECASE,
 )
 
 
@@ -157,9 +163,12 @@ def _detect_hero_in_scene(
         return False
     combined = f"{scene_prompt} {narrative_text}".lower()
     hero_name = str(hero.get("name") or "").strip().lower()
-    if hero_name and len(hero_name) >= 2 and hero_name in combined:
+    if hero_name and len(hero_name) >= 2 and re.search(
+        rf"(?<![a-zа-яё0-9_]){re.escape(hero_name)}(?![a-zа-яё0-9_])",
+        combined,
+    ):
         return True
-    return any(tok in combined for tok in _HERO_IN_SCENE_HINTS)
+    return bool(_HERO_IN_SCENE_PATTERN.search(combined))
 
 
 async def enrich_meta_with_images(

@@ -1497,3 +1497,26 @@ async def test_generate_cached_image_asset_hashes_reference_via_to_thread(isolat
     assert "is_file" in thread_calls
     assert "fake_generate_image" in thread_calls
     assert hash_threads == [False]
+
+
+def test_detect_hero_in_scene_avoids_false_positives():
+    from server.api.ai import _detect_hero_in_scene, _HERO_IN_SCENE_HINTS
+
+    for bad_token in ("вход", "метл", "лети", "вор", "тво", "маг"):
+        assert bad_token not in _HERO_IN_SCENE_HINTS
+
+    hero = {"name": "Лира", "appearance": "рыжие волосы"}
+    # Empty cave entrance / dragon flying / palace courtyard must NOT trigger hero reference
+    assert _detect_hero_in_scene({}, "Вход в пещеру зарос мхом", "Впереди тёмный провал.", hero) is False
+    assert _detect_hero_in_scene({}, "Дракон летит над замком", "Во дворе царит тишина, древнее существо спит.", hero) is False
+    # Direct hero mention or second-person pronouns MUST trigger hero reference
+    assert _detect_hero_in_scene({}, "Ты стоишь у алтаря", "Факел освещает стены.", hero) is True
+    assert _detect_hero_in_scene({}, "Лира осматривает зал", "На столе лежит книга.", hero) is True
+    # Explicit boolean flag always wins
+    assert _detect_hero_in_scene({"hero_in_scene": False}, "Ты входишь в зал", "Лира держит факел.", hero) is False
+
+
+def test_system_prompt_documents_item_and_ability_image_prompts():
+    prompt_text = (Path(__file__).resolve().parent.parent / "server" / "game_logic" / "prompts" / "system_prompt.txt").read_text(encoding="utf-8")
+    assert "item_image_prompt" in prompt_text
+    assert "ability_image_prompt" in prompt_text
