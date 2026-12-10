@@ -84,6 +84,11 @@ def resolve_local_image_path(image_url: Optional[str]) -> Optional[Path]:
     return None
 
 
+async def resolve_local_image_path_async(image_url: Optional[str]) -> Optional[Path]:
+    """Non-blocking wrapper around resolve_local_image_path for async endpoints."""
+    return await asyncio.to_thread(resolve_local_image_path, image_url)
+
+
 def _build_reference_scene_prompt(
     scene_desc: str,
     style_prefix: str = "",
@@ -235,7 +240,7 @@ async def try_generate_scene_asset(
         "ability": "Dark fantasy RPG magic spell or combat skill illustration, glowing embers",
     }.get(kind, "Dark fantasy RPG scene illustration")
 
-    ref_path = resolve_local_image_path(hero_avatar_url) if (hero_in_scene and kind == "location") else None
+    ref_path = await resolve_local_image_path_async(hero_avatar_url) if (hero_in_scene and kind == "location") else None
     neg_prompt: Optional[str] = None
 
     if ref_path:
@@ -314,7 +319,7 @@ async def generate_scene_image(
         raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
 
     ref_path = (
-        resolve_local_image_path(request.hero_avatar_url)
+        await resolve_local_image_path_async(request.hero_avatar_url)
         if (request.kind == "location" and request.hero_in_scene is not False)
         else None
     )

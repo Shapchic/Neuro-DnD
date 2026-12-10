@@ -54,23 +54,25 @@ def check_ollama():
         print(f"   [-] Ошибка при генерации текста: {e}")
 
 def check_comfyui():
+    from image import _resolve_comfy_target
+
     print("\n" + "=" * 60)
     print(f"2. ПРОВЕРКА COMFYUI (Генерация картинок):")
-    print(f"   URL: {config.COMFYUI_API_URL}")
+    print(f"   URL: {config.COMFYUI_API_URL} (address: {config.COMFYUI_SERVER_ADDRESS})")
     print(f"   Модель: {config.QWEN_IMAGE_MODEL}")
     print("-" * 60)
 
-    # Вспомогательный сокет-резолвер для Tailscale MagicDNS, если системный DNS не настроен
-    import socket
-    orig_getaddrinfo = socket.getaddrinfo
-    def custom_getaddrinfo(host, port, *args, **kwargs):
-        if host == "mrskele.tail5c1221.ts.net":
-            host = "100.126.92.69"
-        return orig_getaddrinfo(host, port, *args, **kwargs)
-    socket.getaddrinfo = custom_getaddrinfo
+    http_base, _, extra_headers, is_https = _resolve_comfy_target(
+        config.COMFYUI_API_URL or config.COMFYUI_SERVER_ADDRESS
+    )
 
     try:
-        r = httpx.get(f"{config.COMFYUI_API_URL}/system_stats", timeout=10.0, verify=False)
+        r = httpx.get(
+            f"{http_base}/system_stats",
+            headers=extra_headers,
+            timeout=10.0,
+            verify=not is_https,
+        )
         if r.status_code == 200:
             stats = r.json()
             devices = stats.get("devices", [])
@@ -86,8 +88,6 @@ def check_comfyui():
         print(f"   [-] Ошибка соединения: {e}")
     except Exception as e:
         print(f"   [-] Ошибка подключения: {e}")
-    finally:
-        socket.getaddrinfo = orig_getaddrinfo
 
 def check_backend_api():
     print("\n" + "=" * 60)

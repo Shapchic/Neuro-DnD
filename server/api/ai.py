@@ -26,10 +26,11 @@ _RETRYABLE_STATUS_CODES = {500, 502, 503}
 @router.get("/status")
 async def get_ai_status():
     """Returns hardware inference queue stats and image cache metrics."""
+    cache_stats = await asyncio.to_thread(image_cache.get_cache_stats)
     return {
         "status": "ready",
         "concurrency": gpu_limiter.get_stats(),
-        "image_cache": image_cache.get_cache_stats(),
+        "image_cache": cache_stats,
     }
 
 
@@ -48,7 +49,7 @@ def normalize_master_meta(meta: Optional[Dict[str, Any]]) -> Optional[Dict[str, 
 
 _META_FENCE_START_RE = re.compile(r"```(?:[ \t]*json)?[ \t]*(?:\r?\n[ \t]*\{|\{)", re.IGNORECASE)
 _TRAILING_PARTIAL_FENCE_RE = re.compile(
-    r"^`{1,3}(?:[ \t]*(?:j|js|jso|json))?[ \t]*(?:\r?\n[ \t]*)?$",
+    r"`{1,3}(?:[ \t]*(?:j|js|jso|json))?[ \t]*(?:\r?\n[ \t]*)?$",
     re.IGNORECASE,
 )
 
@@ -64,9 +65,10 @@ def _find_stream_meta_split(full_raw: str) -> tuple[Optional[int], int]:
         return match.start(), match.start()
 
     search_from = max(0, len(full_raw) - 24)
-    last_tick = full_raw.rfind("`", search_from)
-    if last_tick >= 0 and _TRAILING_PARTIAL_FENCE_RE.match(full_raw[last_tick:]):
-        return None, last_tick
+    tail = full_raw[search_from:]
+    partial = _TRAILING_PARTIAL_FENCE_RE.search(tail)
+    if partial:
+        return None, search_from + partial.start()
 
     return None, len(full_raw)
 

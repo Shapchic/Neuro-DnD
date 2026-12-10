@@ -173,13 +173,17 @@ async def create_room(
     user_code: str = Depends(get_current_user_code)
 ):
     """Creates a new game room in the in-memory room store. The creator becomes the host."""
+    clean_campaign_id = (request.campaign_id or "").strip() or None
+    if clean_campaign_id:
+        from server.api.campaigns import _resolve_campaign_access
+        await _resolve_campaign_access(clean_campaign_id, user_code, require_owner=True)
+
     def _mutator(all_rooms: list) -> dict:
         while True:
             room_code = generate_room_code()
             if not any(r.get('room_code') == room_code for r in all_rooms):
                 break
 
-        clean_campaign_id = (request.campaign_id or "").strip() or None
         new_room = Room(
             room_code=room_code,
             host_user_code=user_code,
@@ -487,6 +491,10 @@ async def leave_room(
         if user_code in players:
             players.remove(user_code)
         room["players"] = players
+
+        player_heroes = room.get("player_heroes")
+        if isinstance(player_heroes, dict):
+            player_heroes.pop(user_code, None)
 
         # Close and remove room if the host leaves or no participants remain
         if user_code == room.get("host_user_code") or len(players) == 0:

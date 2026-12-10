@@ -13,7 +13,7 @@ from server.core.security import derive_public_player_id
 from server.core.models import (
     CreateCampaignRequest, UpdateCampaignRequest, CampaignMeta, CampaignJournal, Message,
     CampaignDetailsResponse, AddJournalEntryRequest,
-    SaveCheckpointRequest, CheckpointSummary,
+    SaveCheckpointRequest, CheckpointSummary, RestoreCheckpointResponse,
 )
 from server.api.auth import get_current_user_code
 from server.utils.logger import get_logger
@@ -227,8 +227,21 @@ async def add_journal_entry(
     return result_holder["journal"]
 
 
+async def _remove_checkpoint_file_with_lock(file_path) -> None:
+    """Deletes a checkpoint JSON file and any stale companion .lock file safely."""
+    try:
+        await asyncio.to_thread(file_path.unlink, missing_ok=True)
+    except OSError as exc:
+        logger.warning("Failed to remove checkpoint file %s: %s", file_path, exc)
+    lock_file = file_path.with_suffix(".lock")
+    try:
+        await asyncio.to_thread(lock_file.unlink, missing_ok=True)
+    except OSError:
+        pass
+
+
 async def _rotate_checkpoint_files(checkpoints_dir, max_files: int = 12) -> None:
-    """Deletes oldest checkpoint JSON files on disk if count exceeds max_files."""
+    """Deletes oldest checkpoint JSON files (and their .lock files) on disk if count exceeds max_files."""
     cp_files = await asyncio.to_thread(lambda: list(checkpoints_dir.glob("*.json")))
     if len(cp_files) <= max_files:
         return
@@ -238,16 +251,16 @@ async def _rotate_checkpoint_files(checkpoints_dir, max_files: int = 12) -> None
         data = await storage.read_json_async(cp_file)
         saved_at = data.get("saved_at") if isinstance(data, dict) else None
         if not saved_at:
-            mtime = await asyncio.to_thread(lambda p=cp_file: p.stat().st_mtime)
+            try:
+                mtime = await asyncio.to_thread(lambda p=cp_file: p.stat().st_mtime)
+            except FileNotFoundError:
+                continue
             saved_at = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
         scored.append((str(saved_at), cp_file))
 
     scored.sort(key=lambda item: item[0], reverse=True)
     for _, stale_file in scored[max_files:]:
-        try:
-            await asyncio.to_thread(stale_file.unlink)
-        except OSError as exc:
-            logger.warning("Failed to rotate old checkpoint file %s: %s", stale_file, exc)
+        await _remove_checkpoint_file_with_lock(stale_file)
 
 
 @router.post("/{campaign_id}/checkpoint")
@@ -326,7 +339,10 @@ async def list_campaign_checkpoints(
         cp_id = data.get("id") or cp_file.stem
         saved_at_raw = data.get("saved_at")
         if not saved_at_raw:
-            mtime = await asyncio.to_thread(lambda p=cp_file: p.stat().st_mtime)
+            try:
+                mtime = await asyncio.to_thread(lambda p=cp_file: p.stat().st_mtime)
+            except FileNotFoundError:
+                continue
             saved_at_raw = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
         items.append(
             CheckpointSummary(
@@ -343,17 +359,91 @@ async def list_campaign_checkpoints(
     return items[:12]
 
 
+@router.post("/{campaign_id}/checkpoints/{checkpoint_id}/restore", response_model=RestoreCheckpointResponse)
+async def restore_campaign_checkpoint(
+    campaign_id: str,
+    checkpoint_id: str,
+    user_code: str = Depends(get_current_user_code),
+):
+    """Restores server-side campaign journal (and room revision/scene_state) from a saved checkpoint slot. Owner only."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", checkpoint_id):
+        raise HTTPException(status_code=400, detail="Invalid checkpoint ID format.")
+
+    owner_code, meta_data = await _resolve_campaign_access(campaign_id, user_code, require_owner=True)
+    checkpoints_dir = storage.get_campaign_checkpoints_dir(owner_code, campaign_id)
+    journal_path = storage.get_campaign_journal_file(owner_code, campaign_id)
+    if not checkpoints_dir or not journal_path:
+        raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
+
+    target_file = checkpoints_dir / f"{checkpoint_id}.json"
+    if not await storage.path_exists_async(target_file):
+        raise HTTPException(status_code=404, detail="Checkpoint not found.")
+
+    cp_data = await storage.read_json_async(target_file)
+    if not isinstance(cp_data, dict):
+        raise HTTPException(status_code=500, detail="Checkpoint file is corrupted.")
+
+    snapshot = cp_data.get("snapshot") if isinstance(cp_data.get("snapshot"), dict) else None
+    raw_journal = cp_data.get("journal")
+    if isinstance(raw_journal, dict) and isinstance(raw_journal.get("entries"), list):
+        restored_journal = CampaignJournal(**raw_journal)
+    elif snapshot and isinstance(snapshot.get("sceneHistory"), list):
+        entries = []
+        for item in snapshot["sceneHistory"]:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "").strip().lower()
+            content = str(item.get("content") or "").strip()
+            if role in ("user", "assistant", "system") and content:
+                entries.append(Message(role=role, content=content))
+        restored_journal = CampaignJournal(entries=entries)
+    else:
+        restored_journal = CampaignJournal(entries=[])
+
+    await storage.update_json_async(journal_path, lambda _: restored_journal.model_dump())
+
+    # Synchronize active rooms linked to this campaign so party members receive the rollback cleanly
+    target_camp = str(campaign_id)
+
+    def _sync_rooms_after_restore(all_rooms: list) -> bool:
+        changed = False
+        for room in all_rooms:
+            if str(room.get("campaign_id") or "") == target_camp:
+                room["campaign_rev"] = int(room.get("campaign_rev") or 0) + 1
+                if snapshot is not None:
+                    scene_state = dict(room.get("scene_state") or {})
+                    scene_state["scene_image"] = snapshot.get("currentSceneImage")
+                    scene_state["scene_caption"] = snapshot.get("currentSceneCaption") or ""
+                    scene_state["location_name"] = snapshot.get("currentLocationName") or ""
+                    scene_state["active_enemy"] = snapshot.get("activeEnemyVisual")
+                    scene_state["initiative"] = snapshot.get("initiativeOrder") if isinstance(snapshot.get("initiativeOrder"), list) else []
+                    scene_state["pending_check"] = snapshot.get("pendingCheck")
+                    room["scene_state"] = scene_state
+                changed = True
+        return changed
+
+    await storage.room_store.mutate(_sync_rooms_after_restore)
+    logger.info("Restored checkpoint %s for campaign %s by owner %s", checkpoint_id, campaign_id, user_code)
+
+    return RestoreCheckpointResponse(
+        checkpoint_id=checkpoint_id,
+        meta=CampaignMeta(**meta_data),
+        journal=restored_journal,
+        snapshot=snapshot,
+    )
+
+
 @router.delete("/{campaign_id}/checkpoints/{checkpoint_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_campaign_checkpoint(
     campaign_id: str,
     checkpoint_id: str,
     user_code: str = Depends(get_current_user_code),
 ):
-    """Deletes a specific checkpoint slot."""
+    """Deletes a specific checkpoint slot. Owner only."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", checkpoint_id):
         raise HTTPException(status_code=400, detail="Invalid checkpoint ID format.")
 
-    owner_code, _ = await _resolve_campaign_access(campaign_id, user_code, require_owner=False)
+    owner_code, _ = await _resolve_campaign_access(campaign_id, user_code, require_owner=True)
     checkpoints_dir = storage.get_campaign_checkpoints_dir(owner_code, campaign_id)
     if not checkpoints_dir:
         raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
@@ -362,7 +452,7 @@ async def delete_campaign_checkpoint(
     if not await storage.path_exists_async(target_file):
         raise HTTPException(status_code=404, detail="Checkpoint not found.")
 
-    await asyncio.to_thread(target_file.unlink)
+    await _remove_checkpoint_file_with_lock(target_file)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

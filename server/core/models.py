@@ -334,6 +334,12 @@ class CheckpointSummary(BaseModel):
     file: Optional[str] = None
     snapshot: Optional[Dict[str, Any]] = None
 
+class RestoreCheckpointResponse(BaseModel):
+    checkpoint_id: str
+    meta: CampaignMeta
+    journal: CampaignJournal
+    snapshot: Optional[Dict[str, Any]] = None
+
 # Dice
 class RollRequest(BaseModel):
     sides: int
