@@ -189,6 +189,10 @@ def test_rooms_public_route_and_lobby_sync(client: TestClient):
     assert r_join.status_code == 200
 
     # Guest toggles ready
+    from server.core.security import derive_public_player_id
+    host_pid = derive_public_player_id(host_code)
+    guest_pid = derive_public_player_id(guest_code)
+
     r_ready = client.post(
         f"/api/rooms/{room_code}/ready",
         headers={"X-User-Code": guest_code},
@@ -196,12 +200,14 @@ def test_rooms_public_route_and_lobby_sync(client: TestClient):
     )
     assert r_ready.status_code == 200
     room_after_ready = r_ready.json()
-    assert guest_code in room_after_ready["ready_players"]
-    players_by_code = {p["user_code"]: p for p in room_after_ready["players_info"]}
-    assert players_by_code[host_code]["hero_name"] == "Oscar"
-    assert players_by_code[host_code]["ready"] is False
-    assert players_by_code[guest_code]["hero_name"] == "Logan"
-    assert players_by_code[guest_code]["ready"] is True
+    assert guest_pid in room_after_ready["ready_players"]
+    players_by_pid = {p["player_id"]: p for p in room_after_ready["players_info"]}
+    assert players_by_pid[host_pid]["hero_name"] == "Oscar"
+    assert players_by_pid[host_pid]["ready"] is False
+    assert players_by_pid[host_pid]["is_host"] is True
+    assert players_by_pid[guest_pid]["hero_name"] == "Logan"
+    assert players_by_pid[guest_pid]["ready"] is True
+    assert players_by_pid[guest_pid]["is_me"] is True
 
     # Host sends lobby chat message
     r_chat = client.post(
@@ -218,7 +224,7 @@ def test_rooms_public_route_and_lobby_sync(client: TestClient):
     assert r_poll.status_code == 200
     poll_data = r_poll.json()
     assert len(poll_data["players_info"]) == 2
-    assert poll_data["ready_players"] == [guest_code]
+    assert poll_data["ready_players"] == [guest_pid]
     assert len(poll_data["messages"]) == 1
     assert poll_data["messages"][0]["text"] == "Praise the Sun!"
 
@@ -238,9 +244,9 @@ def test_rooms_public_route_and_lobby_sync(client: TestClient):
     assert r_leave.status_code == 200
     assert client.get(f"/api/rooms/{room_code}", headers={"X-User-Code": guest_code}).status_code == 403
     r_after_leave = client.get(f"/api/rooms/{room_code}", headers={"X-User-Code": host_code}).json()
-    assert guest_code not in r_after_leave["players"]
-    assert guest_code not in r_after_leave["ready_players"]
-    assert host_code in r_after_leave["players"]
+    assert guest_pid not in r_after_leave["players"]
+    assert guest_pid not in r_after_leave["ready_players"]
+    assert host_pid in r_after_leave["players"]
 
 
 # =====================================================================
@@ -1520,3 +1526,443 @@ def test_system_prompt_documents_item_and_ability_image_prompts():
     prompt_text = (Path(__file__).resolve().parent.parent / "server" / "game_logic" / "prompts" / "system_prompt.txt").read_text(encoding="utf-8")
     assert "item_image_prompt" in prompt_text
     assert "ability_image_prompt" in prompt_text
+
+
+# =====================================================================
+# 8. Security, Co-op Sync, WebSocket Deadline, SSE Slot & Data Safety
+# =====================================================================
+
+
+def test_rooms_never_leak_secret_user_codes(client: TestClient):
+    from server.core.security import derive_public_player_id
+
+    host_code, _ = _register_user(client, "SecretHost", "shost@lordran.org")
+    guest_code, _ = _register_user(client, "SecretGuest", "sguest@lordran.org")
+
+    responses = []
+    r_create = client.post(
+        "/api/rooms",
+        headers={"X-User-Code": host_code},
+        json={"is_public": True, "name": "Sanctuary", "hero_name": "Solaire", "hp": 26, "max_hp": 30},
+    )
+    assert r_create.status_code == 200
+    responses.append(r_create.json())
+    room_code = r_create.json()["room_code"]
+
+    r_join = client.post(
+        "/api/rooms/join",
+        headers={"X-User-Code": guest_code},
+        json={"room_code": room_code, "hero_name": "Siegmeyer", "hp": 22, "max_hp": 28},
+    )
+    assert r_join.status_code == 200
+    responses.append(r_join.json())
+
+    r_poll = client.get(f"/api/rooms/{room_code}", headers={"X-User-Code": guest_code})
+    assert r_poll.status_code == 200
+    poll_json = r_poll.json()
+    responses.append(poll_json)
+
+    assert poll_json["is_host"] is False
+    assert poll_json["my_player_id"] == derive_public_player_id(guest_code)
+    assert poll_json["host_player_id"] == derive_public_player_id(host_code)
+
+    r_ready = client.post(f"/api/rooms/{room_code}/ready", headers={"X-User-Code": guest_code}, json={"ready": True})
+    assert r_ready.status_code == 200
+    responses.append(r_ready.json())
+
+    r_chat = client.post(f"/api/rooms/{room_code}/chat", headers={"X-User-Code": host_code}, json={"text": "Hi", "channel": "lobby"})
+    assert r_chat.status_code == 200
+    responses.append(r_chat.json())
+
+    r_start = client.post(f"/api/rooms/{room_code}/start", headers={"X-User-Code": host_code}, json={"hp": 25, "max_hp": 30})
+    assert r_start.status_code == 200
+    responses.append(r_start.json())
+
+    r_state = client.post(f"/api/rooms/{room_code}/state", headers={"X-User-Code": guest_code}, json={"hp": 19, "max_hp": 28})
+    assert r_state.status_code == 200
+    responses.append(r_state.json())
+
+    for payload in responses:
+        dumped = json.dumps(payload, ensure_ascii=False)
+        assert host_code not in dumped
+        assert guest_code not in dumped
+        assert '"host_user_code"' not in dumped
+        assert '"user_code"' not in dumped
+
+
+def test_coop_campaign_shared_access_and_room_sync(client: TestClient):
+    host_code, _ = _register_user(client, "CoopHost", "coophost@lordran.org")
+    guest_code, _ = _register_user(client, "CoopGuest", "coopguest@lordran.org")
+    stranger_code, _ = _register_user(client, "Stranger", "stranger2@lordran.org")
+
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": host_code},
+        json={"name": "Coop Keep", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+    camp_id = camp["id"]
+
+    room_resp = client.post(
+        "/api/rooms",
+        headers={"X-User-Code": host_code},
+        json={"is_public": True, "name": "Coop Lobby", "campaign_id": camp_id, "hero_name": "Artorias", "hp": 30, "max_hp": 30},
+    ).json()
+    room_code = room_resp["room_code"]
+
+    # Stranger cannot read/write host campaign
+    assert client.get(f"/api/campaigns/{camp_id}", headers={"X-User-Code": stranger_code}).status_code == 403
+    assert client.post(
+        f"/api/campaigns/{camp_id}/journal",
+        headers={"X-User-Code": stranger_code},
+        json={"message": {"role": "user", "content": "Hacking in"}},
+    ).status_code == 403
+
+    # Guest joins the room -> gains co-op access to campaign details, journal, AI complete, and checkpoints
+    r_join = client.post(
+        "/api/rooms/join",
+        headers={"X-User-Code": guest_code},
+        json={"room_code": room_code, "hero_name": "Ciaran", "hp": 18, "max_hp": 22},
+    )
+    assert r_join.status_code == 200
+    assert r_join.json()["room"]["campaign_id"] == camp_id
+
+    r_camp_guest = client.get(f"/api/campaigns/{camp_id}", headers={"X-User-Code": guest_code})
+    assert r_camp_guest.status_code == 200, r_camp_guest.text
+    assert r_camp_guest.json()["meta"]["name"] == "Coop Keep"
+    assert host_code not in json.dumps(r_camp_guest.json())
+
+    # Guest cannot start room or PATCH/DELETE host campaign
+    assert client.post(f"/api/rooms/{room_code}/start", headers={"X-User-Code": guest_code}).status_code == 403
+    assert client.patch(f"/api/campaigns/{camp_id}", headers={"X-User-Code": guest_code}, json={"tone": "humorous"}).status_code == 403
+    assert client.delete(f"/api/campaigns/{camp_id}", headers={"X-User-Code": guest_code}).status_code == 403
+
+    # Host starts the room
+    r_start = client.post(f"/api/rooms/{room_code}/start", headers={"X-User-Code": host_code})
+    assert r_start.status_code == 200
+    assert r_start.json()["started"] is True
+
+    # Guest appends a journal turn and syncs HP + game party chat
+    r_j = client.post(
+        f"/api/campaigns/{camp_id}/journal",
+        headers={"X-User-Code": guest_code},
+        json={"message": {"role": "user", "content": "Ciaran opens the crypt gate."}},
+    )
+    assert r_j.status_code == 200
+
+    class FakeResp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self):
+            return {"response": 'Ворота скрипят.\n```json\n{"location": "Крипта"}\n```'}
+
+    class FakeJsonClient:
+        def __init__(self, timeout=None): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, url, json=None): return FakeResp()
+
+    with patch("httpx.AsyncClient", new=FakeJsonClient):
+        r_ai = client.post(
+            "/api/ai/complete",
+            headers={"X-User-Code": guest_code, "Accept": "application/json"},
+            json={"campaign_id": camp_id, "messages": [{"role": "user", "content": "Открываю ворота"}]},
+        )
+    assert r_ai.status_code == 200
+    assert r_ai.json()["meta"]["location"] == "Крипта"
+
+    r_sync = client.post(
+        f"/api/rooms/{room_code}/state",
+        headers={"X-User-Code": guest_code},
+        json={"hp": 14, "max_hp": 22, "scene_caption": "Крипта", "location_name": "Крипта"},
+    )
+    assert r_sync.status_code == 200
+
+    r_gchat = client.post(
+        f"/api/rooms/{room_code}/chat",
+        headers={"X-User-Code": guest_code},
+        json={"text": "Прикрываю тыл!", "sender": "Ciaran", "channel": "game"},
+    )
+    assert r_gchat.status_code == 200
+
+    # Host polls and sees bumped campaign_rev, guest HP, scene_state, and game party chat
+    r_host_poll = client.get(f"/api/rooms/{room_code}", headers={"X-User-Code": host_code})
+    assert r_host_poll.status_code == 200
+    hdata = r_host_poll.json()
+    assert hdata["campaign_rev"] >= 1
+    assert hdata["scene_state"]["location_name"] == "Крипта"
+    assert len(hdata["game_messages"]) == 1
+    assert hdata["game_messages"][0]["text"] == "Прикрываю тыл!"
+    guest_card = next(p for p in hdata["players_info"] if p["hero_name"] == "Ciaran")
+    assert guest_card["hp"] == 14
+    assert guest_card["max_hp"] == 22
+
+
+def test_image_ws_deadline_and_no_socket_monkeypatch(isolated_env, monkeypatch):
+    import io
+    import socket
+    import time
+    import image as comfy_image
+
+    assert socket.getaddrinfo.__module__ != "image"
+
+    class FakeHTTPResp:
+        def __init__(self, body: bytes):
+            self._buf = io.BytesIO(body)
+        def read(self):
+            return self._buf.getvalue()
+
+    class SpamWS:
+        def __init__(self, **kwargs):
+            self.closed = False
+            self.timeouts = []
+        def connect(self, url, **kwargs):
+            pass
+        def settimeout(self, t):
+            self.timeouts.append(t)
+        def recv(self):
+            time.sleep(0.04)
+            return json.dumps({"type": "progress", "data": {"value": 1, "max": 8}})
+        def close(self):
+            self.closed = True
+
+    ws_instances = []
+    def fake_ws_ctor(**kwargs):
+        inst = SpamWS(**kwargs)
+        ws_instances.append(inst)
+        return inst
+
+    monkeypatch.setattr(comfy_image.urllib.request, "urlopen", lambda req, **kw: FakeHTTPResp(b'{"prompt_id": "pid-1"}'))
+    monkeypatch.setattr(comfy_image.websocket, "WebSocket", fake_ws_ctor)
+
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        comfy_image.generate_image(
+            prompt="Clockwork chapel",
+            output_dir=config.IMAGES_DIR,
+            timeout=0.15,
+            check_cache=False,
+        )
+    elapsed = time.monotonic() - started
+    assert elapsed < 1.0
+    assert len(ws_instances) == 1 and ws_instances[0].closed is True
+
+
+def test_image_generate_saves_only_cache_file_without_prefix_duplicate(isolated_env, monkeypatch):
+    import io
+    import image as comfy_image
+
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRclean_cache_only"
+
+    class FakeHTTPResp:
+        def __init__(self, body: bytes):
+            self._buf = io.BytesIO(body)
+        def read(self):
+            return self._buf.getvalue()
+
+    def fake_urlopen(req, **kw):
+        url = getattr(req, "full_url", str(req))
+        if "/view?" in url:
+            return FakeHTTPResp(png_bytes)
+        return FakeHTTPResp(b'{"prompt_id": "pid-cache"}')
+
+    class DoneWS:
+        def __init__(self, **kwargs): pass
+        def connect(self, url, **kwargs): pass
+        def settimeout(self, t): pass
+        def recv(self):
+            return json.dumps({"type": "executing", "data": {"node": None, "prompt_id": "pid-cache"}})
+        def close(self): pass
+
+    class FakeHistResp:
+        def json(self):
+            return {"pid-cache": {"outputs": {"9": {"images": [{"filename": "ComfyUI_00001_.png", "subfolder": "", "type": "output"}]}}}}
+
+    monkeypatch.setattr(comfy_image.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(comfy_image.websocket, "WebSocket", DoneWS)
+    monkeypatch.setattr(comfy_image.requests, "get", lambda *a, **kw: FakeHistResp())
+
+    paths = comfy_image.generate_image(
+        prompt="Moonlit bridge",
+        output_dir=config.IMAGES_DIR,
+        filename_prefix="dm_location",
+        seed=42,
+        timeout=2.0,
+        check_cache=False,
+    )
+    assert len(paths) == 1
+    saved_file = Path(paths[0])
+    assert saved_file.exists()
+    assert saved_file.read_bytes() == png_bytes
+    # No orphaned dm_location_ComfyUI_00001_.png left outside LRU cache
+    all_pngs = list(config.IMAGES_DIR.glob("*.png"))
+    assert all_pngs == [saved_file]
+    assert not any(p.name.startswith("dm_location_") for p in all_pngs)
+
+
+@pytest.mark.asyncio
+async def test_ai_sse_releases_text_slot_before_image_generation(isolated_env, monkeypatch):
+    from starlette.requests import Request
+    from server.api.ai import get_ai_completion
+    from server.core.limiter import InferenceLimiter
+    from server.core.models import (
+        AICompleteRequest, CampaignDetailsResponse, CampaignJournal, CampaignMeta, Message, UserSettings,
+    )
+
+    limiter = InferenceLimiter(max_concurrent_text=1, text_timeout=0.5)
+    monkeypatch.setattr("server.api.ai.gpu_limiter", limiter)
+
+    slot_state_during_images = []
+
+    async def fake_enrich(parsed, context=None):
+        slot_state_during_images.append(limiter.get_stats()["text"]["active"])
+        return parsed
+
+    monkeypatch.setattr("server.api.ai.enrich_meta_with_images", fake_enrich)
+
+    mock_campaign = CampaignDetailsResponse(
+        meta=CampaignMeta(name="Slot Release Test", host_user_code="u1"),
+        journal=CampaignJournal(entries=[]),
+    )
+    mock_settings = UserSettings(language="ru")
+
+    class FastStreamResponse:
+        status_code = 200
+        def raise_for_status(self): pass
+        async def aiter_lines(self):
+            yield json.dumps({"response": "Мост впереди.\n```json\n{\"location\": \"Мост\"}\n```", "done": True})
+
+    class FastStreamCtx:
+        async def __aenter__(self): return FastStreamResponse()
+        async def __aexit__(self, *a): return False
+
+    class FastClient:
+        def __init__(self, timeout=None): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        def stream(self, method, url, json=None): return FastStreamCtx()
+
+    scope = {"type": "http", "method": "POST", "path": "/api/ai/complete", "headers": [(b"accept", b"text/event-stream")]}
+    req = AICompleteRequest(campaign_id="11111111-1111-1111-1111-111111111111", messages=[Message(role="user", content="Look")])
+
+    with patch("server.api.ai.get_campaign_details", new=AsyncMock(return_value=mock_campaign)), \
+         patch("server.api.ai.get_user_settings", new=AsyncMock(return_value=mock_settings)), \
+         patch("httpx.AsyncClient", new=FastClient):
+        resp = await get_ai_completion(req, user_code="u1", http_request=Request(scope))
+        chunks = [c async for c in resp.body_iterator]
+        if resp.background is not None:
+            await resp.background()
+
+    assert slot_state_during_images == [0]
+    assert limiter.get_stats()["text"]["active"] == 0
+    assert any('"done": true' in c for c in chunks)
+
+
+def test_ai_sse_hides_fenced_json_without_json_tag(client: TestClient):
+    user_code, _ = _register_user(client, "FenceTester", "fence@lordran.org")
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": user_code},
+        json={"name": "Fence Keep", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+
+    class FenceStreamResponse:
+        status_code = 200
+        def raise_for_status(self): pass
+        async def aiter_lines(self):
+            for chunk in ("Ты стоишь у ворот.\n", "``", "`\n", '{"location": "Ворота"}\n', "```"):
+                yield json.dumps({"response": chunk, "done": False})
+            yield json.dumps({"response": "", "done": True})
+
+    class FenceStreamCtx:
+        async def __aenter__(self): return FenceStreamResponse()
+        async def __aexit__(self, *a): return False
+
+    class FenceClient:
+        def __init__(self, timeout=None): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        def stream(self, method, url, json=None): return FenceStreamCtx()
+
+    with patch("httpx.AsyncClient", new=FenceClient), \
+         patch("server.api.ai.try_generate_scene_asset", new=AsyncMock(return_value=None)):
+        resp = client.post(
+            "/api/ai/complete",
+            headers={"X-User-Code": user_code, "Accept": "text/event-stream"},
+            json={
+                "campaign_id": camp["id"],
+                "messages": [{"role": "user", "content": "Осмотреться"}],
+                "context": {"location": "Тракт", "has_scene_image": True},
+            },
+        )
+
+    assert resp.status_code == 200
+    events = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
+    streamed_text = "".join(e["token"] for e in events if "token" in e)
+    assert "```" not in streamed_text
+    assert '"location"' not in streamed_text
+    done_ev = next(e for e in events if e.get("done") is True)
+    assert done_ev["text"] == "Ты стоишь у ворот."
+    assert done_ev["meta"] == {"location": "Ворота"}
+
+
+def test_corrupt_characters_json_backed_up_and_not_overwritten(client: TestClient):
+    from server.core import storage
+
+    user_code, _ = _register_user(client, "SafeHero", "safe@lordran.org")
+    chars_file = storage.get_user_characters_file(user_code)
+    chars_file.parent.mkdir(parents=True, exist_ok=True)
+    chars_file.write_text("{corrupted_json!!!", encoding="utf-8")
+
+    r_list = client.get("/api/characters", headers={"X-User-Code": user_code})
+    assert r_list.status_code == 500
+    r_create = client.post(
+        "/api/characters",
+        headers={"X-User-Code": user_code},
+        json={"name": "NewHero", "race": "human", "classId": "knight"},
+    )
+    assert r_create.status_code == 500
+    assert chars_file.read_text(encoding="utf-8") == "{corrupted_json!!!"
+    backups = list(chars_file.parent.glob("characters.json.corrupt.*"))
+    assert len(backups) >= 1
+
+
+def test_checkpoint_files_rotated_at_12_on_disk(client: TestClient):
+    from server.core import storage
+
+    user_code, _ = _register_user(client, "BonfireKeeper", "bonfire@lordran.org")
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": user_code},
+        json={"name": "Ash Lake", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+    camp_id = camp["id"]
+
+    for i in range(15):
+        r_cp = client.post(
+            f"/api/campaigns/{camp_id}/checkpoint",
+            headers={"X-User-Code": user_code},
+            json={"id": f"cp_slot_{i:02d}", "label": f"Slot {i:02d}", "is_auto": False},
+        )
+        assert r_cp.status_code == 200
+
+    cp_dir = storage.get_campaign_checkpoints_dir(user_code, camp_id)
+    files = sorted(p.name for p in cp_dir.glob("*.json"))
+    assert len(files) == 12
+    assert "cp_slot_14.json" in files
+    assert "cp_slot_00.json" not in files
+
+
+@pytest.mark.asyncio
+async def test_clean_data_initialization_without_preexisting_index_or_rooms(isolated_env):
+    from server.core import storage
+
+    if config.INDEX_FILE.exists():
+        config.INDEX_FILE.unlink()
+    if config.ROOMS_FILE.exists():
+        config.ROOMS_FILE.unlink()
+
+    await storage.ensure_data_files_async()
+    assert config.INDEX_FILE.exists()
+    assert config.ROOMS_FILE.exists()
+    assert json.loads(config.INDEX_FILE.read_text(encoding="utf-8")) == {"users": {}, "campaigns": {}}
+    assert json.loads(config.ROOMS_FILE.read_text(encoding="utf-8")) == []

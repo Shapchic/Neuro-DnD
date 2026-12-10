@@ -52,7 +52,7 @@ def test_engine_placeholder():
     mock_action = Message(role="user", content="I open the door.")
     mock_meta = CampaignMeta(name="Test", host_user_code="test_user")
     mock_journal = [Message(role="assistant", content="You see a door.")]
-    mock_settings = UserSettings(language="en").dict()
+    mock_settings = UserSettings(language="en").model_dump()
 
     result = engine.process_player_action(
         action=mock_action,
