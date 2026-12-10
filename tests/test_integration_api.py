@@ -1858,6 +1858,14 @@ async def test_ai_sse_releases_text_slot_before_image_generation(isolated_env, m
 
 
 def test_ai_sse_hides_fenced_json_without_json_tag(client: TestClient):
+    from server.api.ai import _find_stream_meta_split
+
+    # Unit-check _find_stream_meta_split on partial fences so no backtick leaks
+    assert _find_stream_meta_split("Привет!\n```json\n") == (None, len("Привет!\n"))
+    assert _find_stream_meta_split("Привет!\n``") == (None, len("Привет!\n"))
+    assert _find_stream_meta_split("Привет!\n`") == (None, len("Привет!\n"))
+    assert _find_stream_meta_split("Привет!\n```")[0:2] == (None, len("Привет!\n"))
+
     user_code, _ = _register_user(client, "FenceTester", "fence@lordran.org")
     camp = client.post(
         "/api/campaigns",
@@ -1869,7 +1877,7 @@ def test_ai_sse_hides_fenced_json_without_json_tag(client: TestClient):
         status_code = 200
         def raise_for_status(self): pass
         async def aiter_lines(self):
-            for chunk in ("Ты стоишь у ворот.\n", "``", "`\n", '{"location": "Ворота"}\n', "```"):
+            for chunk in ("Ты стоишь у ворот.\n", "``", "`", "json\n", '{"location": "Ворота"}\n', "```"):
                 yield json.dumps({"response": chunk, "done": False})
             yield json.dumps({"response": "", "done": True})
 
@@ -1898,11 +1906,50 @@ def test_ai_sse_hides_fenced_json_without_json_tag(client: TestClient):
     assert resp.status_code == 200
     events = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
     streamed_text = "".join(e["token"] for e in events if "token" in e)
+    assert "`" not in streamed_text
     assert "```" not in streamed_text
     assert '"location"' not in streamed_text
     done_ev = next(e for e in events if e.get("done") is True)
     assert done_ev["text"] == "Ты стоишь у ворот."
     assert done_ev["meta"] == {"location": "Ворота"}
+
+    # Second pass without "json" tag split across chunks ("``", "`\n")
+    class NoTagFenceResponse:
+        status_code = 200
+        def raise_for_status(self): pass
+        async def aiter_lines(self):
+            for chunk in ("Пещера пуста.\n", "``", "`\n", '{"location": "Пещера"}\n', "```"):
+                yield json.dumps({"response": chunk, "done": False})
+            yield json.dumps({"response": "", "done": True})
+
+    class NoTagCtx:
+        async def __aenter__(self): return NoTagFenceResponse()
+        async def __aexit__(self, *a): return False
+
+    class NoTagClient:
+        def __init__(self, timeout=None): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        def stream(self, method, url, json=None): return NoTagCtx()
+
+    with patch("httpx.AsyncClient", new=NoTagClient), \
+         patch("server.api.ai.try_generate_scene_asset", new=AsyncMock(return_value=None)):
+        resp2 = client.post(
+            "/api/ai/complete",
+            headers={"X-User-Code": user_code, "Accept": "text/event-stream"},
+            json={
+                "campaign_id": camp["id"],
+                "messages": [{"role": "user", "content": "Осмотреться ещё"}],
+                "context": {"location": "Тракт", "has_scene_image": True},
+            },
+        )
+    assert resp2.status_code == 200
+    events2 = [json.loads(line[6:]) for line in resp2.text.splitlines() if line.startswith("data: ")]
+    streamed2 = "".join(e["token"] for e in events2 if "token" in e)
+    assert "`" not in streamed2
+    done_ev2 = next(e for e in events2 if e.get("done") is True)
+    assert done_ev2["text"] == "Пещера пуста."
+    assert done_ev2["meta"] == {"location": "Пещера"}
 
 
 def test_corrupt_characters_json_backed_up_and_not_overwritten(client: TestClient):
@@ -1950,6 +1997,7 @@ def test_checkpoint_files_rotated_at_12_on_disk(client: TestClient):
     assert len(files) == 12
     assert "cp_slot_14.json" in files
     assert "cp_slot_00.json" not in files
+    assert not (cp_dir / "cp_slot_00.lock").exists()
 
 
 @pytest.mark.asyncio
@@ -1966,3 +2014,157 @@ async def test_clean_data_initialization_without_preexisting_index_or_rooms(isol
     assert config.ROOMS_FILE.exists()
     assert json.loads(config.INDEX_FILE.read_text(encoding="utf-8")) == {"users": {}, "campaigns": {}}
     assert json.loads(config.ROOMS_FILE.read_text(encoding="utf-8")) == []
+
+
+def test_create_room_blocks_idor_campaign_access(client: TestClient):
+    import uuid
+
+    victim_code, _ = _register_user(client, "Victim", "victim@lordran.org")
+    attacker_code, _ = _register_user(client, "Attacker", "attacker@lordran.org")
+
+    victim_camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": victim_code},
+        json={"name": "Victim Vault", "tone": "dark_fantasy", "difficulty": "hard"},
+    ).json()
+    victim_camp_id = victim_camp["id"]
+
+    # Non-existent campaign_id -> 404
+    missing_id = str(uuid.uuid4())
+    r_missing = client.post(
+        "/api/rooms",
+        headers={"X-User-Code": attacker_code},
+        json={"is_public": False, "name": "Missing", "campaign_id": missing_id},
+    )
+    assert r_missing.status_code == 404
+
+    # Foreign campaign_id -> 403 and attacker must NOT get campaign access
+    r_idor = client.post(
+        "/api/rooms",
+        headers={"X-User-Code": attacker_code},
+        json={"is_public": True, "name": "StealLobby", "campaign_id": victim_camp_id},
+    )
+    assert r_idor.status_code == 403
+    assert client.get(f"/api/campaigns/{victim_camp_id}", headers={"X-User-Code": attacker_code}).status_code == 403
+
+
+def test_checkpoint_restore_and_guest_permissions(client: TestClient):
+    host_code, _ = _register_user(client, "RestoreHost", "rhost@lordran.org")
+    guest_code, _ = _register_user(client, "RestoreGuest", "rguest@lordran.org")
+
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": host_code},
+        json={"name": "Time Keep", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+    camp_id = camp["id"]
+
+    room = client.post(
+        "/api/rooms",
+        headers={"X-User-Code": host_code},
+        json={"is_public": True, "name": "Time Room", "campaign_id": camp_id},
+    ).json()
+    room_code = room["room_code"]
+    assert client.post(
+        "/api/rooms/join",
+        headers={"X-User-Code": guest_code},
+        json={"room_code": room_code},
+    ).status_code == 200
+
+    # Turn 1 -> Checkpoint
+    client.post(
+        f"/api/campaigns/{camp_id}/journal",
+        headers={"X-User-Code": host_code},
+        json={"message": {"role": "assistant", "content": "Entry 1 at bonfire"}},
+    )
+    r_cp = client.post(
+        f"/api/campaigns/{camp_id}/checkpoint",
+        headers={"X-User-Code": host_code},
+        json={
+            "id": "cp_turn1",
+            "label": "Bonfire 1",
+            "is_auto": False,
+            "snapshot": {"currentLocationName": "Bonfire Hall", "currentSceneCaption": "Bonfire Hall"},
+        },
+    )
+    assert r_cp.status_code == 200
+
+    # Future turns 2 & 3
+    client.post(
+        f"/api/campaigns/{camp_id}/journal",
+        headers={"X-User-Code": host_code},
+        json={"message": {"role": "user", "content": "Entry 2 before death"}},
+    )
+    client.post(
+        f"/api/campaigns/{camp_id}/journal",
+        headers={"X-User-Code": host_code},
+        json={"message": {"role": "assistant", "content": "Entry 3 fatal trap"}},
+    )
+
+    rev_before = client.get(f"/api/rooms/{room_code}", headers={"X-User-Code": host_code}).json()["campaign_rev"]
+
+    # Guest cannot restore or delete host checkpoints -> 403
+    assert client.post(
+        f"/api/campaigns/{camp_id}/checkpoints/cp_turn1/restore",
+        headers={"X-User-Code": guest_code},
+    ).status_code == 403
+    assert client.delete(
+        f"/api/campaigns/{camp_id}/checkpoints/cp_turn1",
+        headers={"X-User-Code": guest_code},
+    ).status_code == 403
+
+    # Owner restores cp_turn1 -> server journal reverts to Entry 1 and room rev bumps
+    r_restore = client.post(
+        f"/api/campaigns/{camp_id}/checkpoints/cp_turn1/restore",
+        headers={"X-User-Code": host_code},
+    )
+    assert r_restore.status_code == 200, r_restore.text
+    restored = r_restore.json()
+    assert len(restored["journal"]["entries"]) == 1
+    assert restored["journal"]["entries"][0]["content"] == "Entry 1 at bonfire"
+
+    room_after = client.get(f"/api/rooms/{room_code}", headers={"X-User-Code": guest_code}).json()
+    assert room_after["campaign_rev"] > rev_before
+    assert room_after["scene_state"]["location_name"] == "Bonfire Hall"
+
+    # Subsequent turn appends onto reverted journal (old turns do NOT come back)
+    client.post(
+        f"/api/campaigns/{camp_id}/journal",
+        headers={"X-User-Code": host_code},
+        json={"message": {"role": "user", "content": "Entry 4 safe route"}},
+    )
+    details = client.get(f"/api/campaigns/{camp_id}", headers={"X-User-Code": guest_code}).json()
+    contents = [e["content"] for e in details["journal"]["entries"]]
+    assert contents == ["Entry 1 at bonfire", "Entry 4 safe route"]
+
+
+@pytest.mark.asyncio
+async def test_leave_room_cleans_player_heroes(isolated_env):
+    from server.core import storage
+
+    host_code, _ = _register_user(TestClient(app), "CleanHost", "chost@lordran.org")
+    guest_code, _ = _register_user(TestClient(app), "CleanGuest", "cguest@lordran.org")
+
+    client = TestClient(app)
+    room_code = client.post(
+        "/api/rooms",
+        headers={"X-User-Code": host_code},
+        json={"is_public": True, "name": "Clean Lobby", "hero_name": "Oscar"},
+    ).json()["room_code"]
+
+    client.post(
+        "/api/rooms/join",
+        headers={"X-User-Code": guest_code},
+        json={"room_code": room_code, "hero_name": "Logan", "hp": 16, "max_hp": 16},
+    )
+    raw_before = await storage.room_store.get_room(room_code)
+    assert guest_code in raw_before["player_heroes"]
+
+    r_leave = client.post(f"/api/rooms/{room_code}/leave", headers={"X-User-Code": guest_code})
+    assert r_leave.status_code == 200
+    assert r_leave.json()["closed"] is False
+
+    raw_after = await storage.room_store.get_room(room_code)
+    assert guest_code not in raw_after["players"]
+    assert guest_code not in raw_after["player_heroes"]
+    assert host_code in raw_after["player_heroes"]
