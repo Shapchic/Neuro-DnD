@@ -1,10 +1,18 @@
 import uuid
+import hmac
 import hashlib
 from server.core import config
 
 def generate_user_code() -> str:
     """Generates a new, unique user code."""
     return str(uuid.uuid4())
+
+
+def derive_public_player_id(user_code: str) -> str:
+    """Derives an irreversible public player identifier from a secret user_code."""
+    key = (config.SECRET_KEY or "neuro_dnd_default_key").encode("utf-8")
+    digest = hmac.new(key, f"room-player:{user_code}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"p_{digest[:16]}"
 
 def hash_password(password: str) -> str:
     """

@@ -19,7 +19,10 @@ async def list_characters(user_code: str = Depends(get_current_user_code)):
     chars_file = storage.get_user_characters_file(user_code)
     if not chars_file:
         raise HTTPException(status_code=400, detail="Invalid user code.")
-    raw_list = await storage.read_json_async(chars_file)
+    try:
+        raw_list = await storage.read_json_strict_async(chars_file)
+    except storage.CorruptDataError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
     if not isinstance(raw_list, list):
         return []
     return [CharacterRecord(**item) for item in raw_list if isinstance(item, dict)]
@@ -60,7 +63,10 @@ async def create_character(
         characters.insert(0, record.model_dump())
         return characters
 
-    await storage.update_json_async(chars_file, _updater, default_factory=list)
+    try:
+        await storage.update_json_async(chars_file, _updater, default_factory=list, raise_on_corrupt=True)
+    except storage.CorruptDataError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
     logger.info("Created character %s for user %s", created_holder["record"].id, user_code)
     return created_holder["record"]
 
@@ -74,7 +80,10 @@ async def get_character(
     chars_file = storage.get_user_characters_file(user_code)
     if not chars_file:
         raise HTTPException(status_code=400, detail="Invalid user code.")
-    raw_list = await storage.read_json_async(chars_file)
+    try:
+        raw_list = await storage.read_json_strict_async(chars_file)
+    except storage.CorruptDataError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
     characters = raw_list if isinstance(raw_list, list) else []
     found = next((c for c in characters if isinstance(c, dict) and str(c.get("id")) == character_id), None)
     if not found:
@@ -123,7 +132,10 @@ async def update_character(
         characters[idx] = record.model_dump()
         return characters
 
-    await storage.update_json_async(chars_file, _updater, default_factory=list)
+    try:
+        await storage.update_json_async(chars_file, _updater, default_factory=list, raise_on_corrupt=True)
+    except storage.CorruptDataError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
     logger.info("Updated character %s for user %s", character_id, user_code)
     return updated_holder["record"]
 
@@ -146,6 +158,9 @@ async def delete_character(
             raise HTTPException(status_code=404, detail="Character not found.")
         return next_chars
 
-    await storage.update_json_async(chars_file, _updater, default_factory=list)
+    try:
+        await storage.update_json_async(chars_file, _updater, default_factory=list, raise_on_corrupt=True)
+    except storage.CorruptDataError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
     logger.info("Deleted character %s for user %s", character_id, user_code)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

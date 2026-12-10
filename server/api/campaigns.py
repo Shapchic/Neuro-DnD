@@ -9,6 +9,7 @@ from starlette.responses import Response
 from starlette import status
 
 from server.core import storage
+from server.core.security import derive_public_player_id
 from server.core.models import (
     CreateCampaignRequest, UpdateCampaignRequest, CampaignMeta, CampaignJournal, Message,
     CampaignDetailsResponse, AddJournalEntryRequest,
@@ -20,6 +21,67 @@ from server.utils.logger import get_logger
 logger = get_logger("api.campaigns")
 
 router = APIRouter(prefix="/campaigns", tags=["Campaigns"])
+
+
+async def _resolve_campaign_access(
+    campaign_id: str,
+    user_code: str,
+    require_owner: bool = False,
+) -> tuple[str, dict]:
+    """Resolves campaign owner and verifies read/play or owner access."""
+    try:
+        uuid.UUID(campaign_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
+
+    own_meta_path = storage.get_campaign_meta_file(user_code, campaign_id)
+    owner_code: Optional[str] = None
+    if own_meta_path and await storage.path_exists_async(own_meta_path):
+        owner_code = user_code
+    else:
+        owner_code = await storage.resolve_campaign_owner_async(campaign_id)
+
+    if not owner_code:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+
+    meta_path = storage.get_campaign_meta_file(owner_code, campaign_id)
+    meta_data = await storage.read_json_async(meta_path) if meta_path else None
+    if not meta_data:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+
+    is_owner = (owner_code == user_code) or (meta_data.get("host_user_code") == user_code)
+    if require_owner and not is_owner:
+        raise HTTPException(status_code=403, detail="Only the campaign owner can modify this campaign.")
+
+    if not is_owner:
+        listed_players = meta_data.get("players") or []
+        is_member = user_code in listed_players
+        if not is_member:
+            active_rooms = await storage.room_store.list_rooms()
+            is_member = any(
+                str(r.get("campaign_id") or "") == str(campaign_id)
+                and user_code in (r.get("players") or [])
+                for r in active_rooms
+            )
+        if not is_member:
+            raise HTTPException(status_code=403, detail="Access to this campaign is forbidden.")
+
+    return owner_code, meta_data
+
+
+async def _bump_linked_rooms_revision(campaign_id: str) -> None:
+    """Increments campaign_rev on active rooms linked to campaign_id so co-op guests sync new turns."""
+    target = str(campaign_id)
+
+    def _mutator(all_rooms: list) -> bool:
+        changed = False
+        for room in all_rooms:
+            if str(room.get("campaign_id") or "") == target:
+                room["campaign_rev"] = int(room.get("campaign_rev") or 0) + 1
+                changed = True
+        return changed
+
+    await storage.room_store.mutate(_mutator)
 
 
 @router.post("", response_model=CampaignMeta)
@@ -47,6 +109,8 @@ async def create_campaign(
     journal_path = storage.get_campaign_journal_file(user_code, str(new_campaign_meta.id))
     initial_journal = CampaignJournal()
     await storage.write_json_async(journal_path, initial_journal.model_dump())
+
+    await storage.register_campaign_in_index_async(str(new_campaign_meta.id), user_code)
 
     return new_campaign_meta
 
@@ -80,21 +144,25 @@ async def get_campaign_details(
     campaign_id: str,
     user_code: str = Depends(get_current_user_code)
 ):
-    """Retrieves the metadata and journal for a specific campaign."""
-    meta_path = storage.get_campaign_meta_file(user_code, campaign_id)
-    journal_path = storage.get_campaign_journal_file(user_code, campaign_id)
+    """Retrieves the metadata and journal for a campaign (owner or co-op party member)."""
+    owner_code, meta_data = await _resolve_campaign_access(campaign_id, user_code, require_owner=False)
+    journal_path = storage.get_campaign_journal_file(owner_code, campaign_id)
+    journal_data = await storage.read_json_async(journal_path) if journal_path else None
 
-    if not meta_path or not journal_path:
-        raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
-
-    meta_data = await storage.read_json_async(meta_path)
-    journal_data = await storage.read_json_async(journal_path)
-
-    if not meta_data or not journal_data:
+    if not journal_data:
         raise HTTPException(status_code=404, detail="Campaign not found.")
 
+    meta_model = CampaignMeta(**meta_data)
+    if user_code != owner_code and meta_model.host_user_code != user_code:
+        meta_model = meta_model.model_copy(
+            update={
+                "host_user_code": derive_public_player_id(meta_model.host_user_code),
+                "players": [derive_public_player_id(p) for p in meta_model.players],
+            }
+        )
+
     return CampaignDetailsResponse(
-        meta=CampaignMeta(**meta_data),
+        meta=meta_model,
         journal=CampaignJournal(**journal_data)
     )
 
@@ -106,11 +174,9 @@ async def update_campaign(
     user_code: str = Depends(get_current_user_code),
 ):
     """Updates metadata (name, tone, difficulty) of a campaign owned by the current user."""
-    meta_path = storage.get_campaign_meta_file(user_code, campaign_id)
-    if not meta_path:
-        raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
-
-    if not await storage.path_exists_async(meta_path):
+    owner_code, _ = await _resolve_campaign_access(campaign_id, user_code, require_owner=True)
+    meta_path = storage.get_campaign_meta_file(owner_code, campaign_id)
+    if not meta_path or not await storage.path_exists_async(meta_path):
         raise HTTPException(status_code=404, detail="Campaign not found.")
 
     updates = {k: v for k, v in request.model_dump(exclude_unset=True).items() if v is not None}
@@ -138,7 +204,8 @@ async def add_journal_entry(
     user_code: str = Depends(get_current_user_code)
 ):
     """Atomically adds a new entry to the campaign's journal without blocking or lost updates."""
-    journal_path = storage.get_campaign_journal_file(user_code, campaign_id)
+    owner_code, _ = await _resolve_campaign_access(campaign_id, user_code, require_owner=False)
+    journal_path = storage.get_campaign_journal_file(owner_code, campaign_id)
     if not journal_path:
         raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
 
@@ -156,7 +223,31 @@ async def add_journal_entry(
         return journal.model_dump()
 
     await storage.update_json_async(journal_path, _updater)
+    await _bump_linked_rooms_revision(campaign_id)
     return result_holder["journal"]
+
+
+async def _rotate_checkpoint_files(checkpoints_dir, max_files: int = 12) -> None:
+    """Deletes oldest checkpoint JSON files on disk if count exceeds max_files."""
+    cp_files = await asyncio.to_thread(lambda: list(checkpoints_dir.glob("*.json")))
+    if len(cp_files) <= max_files:
+        return
+
+    scored = []
+    for cp_file in cp_files:
+        data = await storage.read_json_async(cp_file)
+        saved_at = data.get("saved_at") if isinstance(data, dict) else None
+        if not saved_at:
+            mtime = await asyncio.to_thread(lambda p=cp_file: p.stat().st_mtime)
+            saved_at = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+        scored.append((str(saved_at), cp_file))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    for _, stale_file in scored[max_files:]:
+        try:
+            await asyncio.to_thread(stale_file.unlink)
+        except OSError as exc:
+            logger.warning("Failed to rotate old checkpoint file %s: %s", stale_file, exc)
 
 
 @router.post("/{campaign_id}/checkpoint")
@@ -166,9 +257,10 @@ async def save_campaign_checkpoint(
     user_code: str = Depends(get_current_user_code)
 ):
     """Saves a snapshot of the current campaign state (meta, journal, and optional client UI snapshot)."""
+    owner_code, _ = await _resolve_campaign_access(campaign_id, user_code, require_owner=False)
     campaign_details = await get_campaign_details(campaign_id, user_code)
 
-    checkpoints_dir = storage.get_campaign_checkpoints_dir(user_code, campaign_id)
+    checkpoints_dir = storage.get_campaign_checkpoints_dir(owner_code, campaign_id)
     if not checkpoints_dir:
         raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
     await asyncio.to_thread(checkpoints_dir.mkdir, parents=True, exist_ok=True)
@@ -202,6 +294,7 @@ async def save_campaign_checkpoint(
     })
 
     await storage.write_json_async(checkpoint_file, payload)
+    await _rotate_checkpoint_files(checkpoints_dir, max_files=12)
 
     return {
         "message": "Checkpoint saved successfully",
@@ -219,8 +312,8 @@ async def list_campaign_checkpoints(
     user_code: str = Depends(get_current_user_code),
 ):
     """Lists all saved checkpoints for a campaign, newest first."""
-    await get_campaign_details(campaign_id, user_code)
-    checkpoints_dir = storage.get_campaign_checkpoints_dir(user_code, campaign_id)
+    owner_code, _ = await _resolve_campaign_access(campaign_id, user_code, require_owner=False)
+    checkpoints_dir = storage.get_campaign_checkpoints_dir(owner_code, campaign_id)
     if not checkpoints_dir or not await storage.path_exists_async(checkpoints_dir):
         return []
 
@@ -260,7 +353,8 @@ async def delete_campaign_checkpoint(
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", checkpoint_id):
         raise HTTPException(status_code=400, detail="Invalid checkpoint ID format.")
 
-    checkpoints_dir = storage.get_campaign_checkpoints_dir(user_code, campaign_id)
+    owner_code, _ = await _resolve_campaign_access(campaign_id, user_code, require_owner=False)
+    checkpoints_dir = storage.get_campaign_checkpoints_dir(owner_code, campaign_id)
     if not checkpoints_dir:
         raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
 
@@ -278,14 +372,10 @@ async def delete_campaign(
     user_code: str = Depends(get_current_user_code)
 ):
     """Deletes a user's campaign, including all its data."""
-    campaigns_dir = storage.get_campaigns_dir(user_code)
+    owner_code, _ = await _resolve_campaign_access(campaign_id, user_code, require_owner=True)
+    campaigns_dir = storage.get_campaigns_dir(owner_code)
     if not campaigns_dir:
         raise HTTPException(status_code=400, detail="Invalid user code.")
-
-    try:
-        uuid.UUID(campaign_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
 
     campaign_path = campaigns_dir / f"camp_{campaign_id}"
     is_dir = await asyncio.to_thread(lambda: campaign_path.exists() and campaign_path.is_dir())
@@ -294,6 +384,7 @@ async def delete_campaign(
 
     try:
         await asyncio.to_thread(shutil.rmtree, campaign_path)
+        await storage.remove_campaign_from_index_async(campaign_id)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     except Exception as e:
         logger.exception("Failed to delete campaign %s: %s", campaign_id, e)
