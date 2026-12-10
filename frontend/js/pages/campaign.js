@@ -172,7 +172,7 @@ export function newGamePage() {
 
                 <div>
                   <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">${t('campaignName')}</label>
-                  <input id="campaignTitle" name="title" type="text" placeholder="${t('campaignPlaceholder')}" class="ds-input" required />
+                  <input id="campaignTitle" name="title" type="text" maxlength="120" placeholder="${t('campaignPlaceholder')}" class="ds-input" required />
                 </div>
 
                 <div>
@@ -570,7 +570,7 @@ export function lobbyPage() {
                       .join('')}
                   </div>
                   <form id="lobbyChatForm" class="flex gap-2">
-                    <input id="lobbyMsg" type="text" class="ds-input !py-2 !text-sm" placeholder="${t('message')}" />
+                    <input id="lobbyMsg" type="text" maxlength="1000" class="ds-input !py-2 !text-sm" placeholder="${t('message')}" />
                     <button type="submit" id="lobbySend" class="btn-ember !py-2 !px-4 !text-xs">&crarr;</button>
                   </form>
                 </div>

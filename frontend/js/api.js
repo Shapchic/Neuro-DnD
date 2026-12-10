@@ -26,6 +26,29 @@ const MASTER_TIMEOUT_MS = 130000;
 
 let onUnauthorizedCb = null;
 
+export function formatApiErrorDetail(detail, fallback = 'Request failed') {
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object') {
+          const field = Array.isArray(item.loc)
+            ? item.loc.filter((seg) => seg !== 'body').join('.')
+            : '';
+          const msg = item.msg || JSON.stringify(item);
+          return field ? `${field}: ${msg}` : msg;
+        }
+        return String(item ?? '');
+      })
+      .filter(Boolean);
+    return parts.length > 0 ? parts.join('; ') : fallback;
+  }
+  if (detail && typeof detail === 'object') {
+    return detail.msg || detail.message || JSON.stringify(detail);
+  }
+  return detail ? String(detail) : fallback;
+}
+
 export const api = {
   BASE_URL: '/api',
 
@@ -72,7 +95,7 @@ export const api = {
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({ detail: response.statusText }));
-        throw new Error(errorData.detail || `HTTP ${response.status}`);
+        throw new Error(formatApiErrorDetail(errorData?.detail, `HTTP ${response.status}`));
       }
 
       if (response.status === 204) return null;
@@ -101,6 +124,9 @@ export const api = {
 
   createCampaign: (name, tone, difficulty) =>
     api.fetchJSON('/campaigns', { method: 'POST', body: { name, tone, difficulty } }),
+
+  updateCampaign: (campaignId, payload) =>
+    api.fetchJSON(`/campaigns/${campaignId}`, { method: 'PATCH', body: payload }),
 
   addJournalEntry: (campaignId, role, content) =>
     api.fetchJSON(`/campaigns/${campaignId}/journal`, {
@@ -192,7 +218,7 @@ export const api = {
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({ detail: response.statusText }));
-        throw new Error(errorData.detail || `HTTP ${response.status}`);
+        throw new Error(formatApiErrorDetail(errorData?.detail, `HTTP ${response.status}`));
       }
 
       const contentType = (response.headers.get('content-type') || '').toLowerCase();
@@ -295,10 +321,15 @@ export const api = {
     }
   },
 
-  createRoom: (isPublic, name, heroMeta = null) =>
+  createRoom: (isPublic, name, heroMeta = null, campaignId = null) =>
     api.fetchJSON('/rooms', {
       method: 'POST',
-      body: { is_public: isPublic, name, ...(heroMeta || {}) },
+      body: {
+        is_public: isPublic,
+        name,
+        ...(campaignId ? { campaign_id: campaignId } : {}),
+        ...(heroMeta || {}),
+      },
     }),
 
   joinRoom: (roomCode, heroMeta = null) =>

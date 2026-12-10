@@ -136,10 +136,12 @@ export async function generateCurrentSceneIllustration({ randomize = false, onDo
       : null;
   const heroNameLower = String(activeHero?.name || '').trim().toLowerCase();
   const lowerScene = rawScene.toLowerCase();
+  const HERO_IN_SCENE_RE =
+    /(?:^|[\s,.!?;:«"'(])(ты|тебя|тебе|тобой|твой|твоя|твоё|твое|твои|герой|героя|персонаж|персонажа|путник|искатель|you|your|yourself|hero|character|adventurer|protagonist)(?:$|[\s,.!?;:»"')])/i;
   const heroInScene = Boolean(
     activeHero &&
       ((heroNameLower.length >= 2 && lowerScene.includes(heroNameLower)) ||
-        /(?:^|[\s,.!?;:])(ты|тебя|тебе|тво[йяие]|герой|персонаж|посох|метл|you|your|hero|character)/i.test(lowerScene))
+        HERO_IN_SCENE_RE.test(lowerScene))
   );
 
   sceneIllustrationInFlight = true;
@@ -495,6 +497,7 @@ export async function sendAction(text, onUpdate) {
   saveActiveSession();
   onUpdate();
 
+  const journalSaves = [];
   try {
     if (!state.currentCampaign?.id) {
       throw new Error('Активная кампания не найдена.');
@@ -502,8 +505,8 @@ export async function sendAction(text, onUpdate) {
 
     const campaignId = state.currentCampaign.id;
 
-    // Сохраняем ход игрока в серверный журнал (не ждём блокируя UI)
-    api.addJournalEntry(campaignId, 'user', action).catch(() => {});
+    // Сохраняем ход игрока в серверный журнал (дождёмся перед сохранением чекпоинта)
+    journalSaves.push(api.addJournalEntry(campaignId, 'user', action).catch(() => {}));
 
     // Отправляем в модель только скользящее окно последних реплик + структурированный context
     const historyMessages = state.sceneHistory
@@ -558,7 +561,7 @@ export async function sendAction(text, onUpdate) {
     } else {
       state.sceneHistory.push(assistantMessage);
     }
-    api.addJournalEntry(campaignId, 'assistant', response.text).catch(() => {});
+    journalSaves.push(api.addJournalEntry(campaignId, 'assistant', response.text).catch(() => {}));
     state.chatMessages.push({
       id: Date.now(),
       text: response.text,
@@ -576,6 +579,9 @@ export async function sendAction(text, onUpdate) {
       timestamp: errTime,
     });
   } finally {
+    if (journalSaves.length > 0) {
+      await Promise.all(journalSaves);
+    }
     state.isRolling = false;
     saveActiveSession();
     const cp = saveCampaignCheckpoint();

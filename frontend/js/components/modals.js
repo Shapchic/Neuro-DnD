@@ -189,7 +189,7 @@ export function openCheckpointsModal(
           canCreate
             ? `
           <form id="newCheckpointForm" class="flex flex-col sm:flex-row gap-2">
-            <input id="newCheckpointLabel" type="text" placeholder="${t('newCheckpointPlaceholder')}" class="ds-input !py-2 !text-sm min-w-0" />
+            <input id="newCheckpointLabel" type="text" maxlength="160" placeholder="${t('newCheckpointPlaceholder')}" class="ds-input !py-2 !text-sm min-w-0" />
             <button type="submit" class="btn-ember !py-2 !px-4 !text-xs shrink-0">${t('saveShortBtn')}</button>
           </form>`
             : ''

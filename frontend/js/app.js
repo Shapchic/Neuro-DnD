@@ -315,7 +315,7 @@ async function handleStartCampaign(form) {
     state.currentCampaign = newCampaign;
     state.campaigns = await api.getCampaigns().catch(() => state.campaigns);
 
-    const newRoom = await api.createRoom(isPublic, newCampaign.name, getActiveHeroRoomMeta());
+    const newRoom = await api.createRoom(isPublic, newCampaign.name, getActiveHeroRoomMeta(), newCampaign.id);
     state.currentRoom = newRoom;
     state.isLobbyReady = false;
     state.lobbyMessages = Array.isArray(newRoom?.messages) ? newRoom.messages : [];
@@ -336,7 +336,7 @@ async function handleStartCampaign(form) {
     state.activeEnemyVisual = null;
     state.sceneHistory = plot ? [{ role: 'assistant', content: plot }] : [];
     if (plot) {
-      api.addJournalEntry(newCampaign.id, 'assistant', plot).catch(() => {});
+      await api.addJournalEntry(newCampaign.id, 'assistant', plot).catch(() => {});
     }
     const initCp = saveCampaignCheckpoint(newCampaign.id);
     if (initCp) {
@@ -515,6 +515,14 @@ async function handleLogin(form) {
     state.user = profile;
     state.campaigns = await api.getCampaigns().catch(() => []);
     await syncUserCharacters();
+    const srvSettings = await api.getUserSettings().catch(() => null);
+    if (srvSettings) {
+      if (srvSettings.theme) state.theme = srvSettings.theme;
+      if (!localStorage.getItem('language') && (srvSettings.language === 'ru' || srvSettings.language === 'en')) {
+        state.language = srvSettings.language;
+        saveLanguagePreference();
+      }
+    }
     showToast(`С возвращением, ${profile.username}.`, 'success');
     go('landing');
   } catch (error) {
@@ -684,7 +692,7 @@ async function handleSelectCampaign(campaignId, checkpointId = null) {
     }
   }
   try {
-    state.currentRoom = await api.createRoom(true, found.name, getActiveHeroRoomMeta());
+    state.currentRoom = await api.createRoom(true, found.name, getActiveHeroRoomMeta(), found.id);
     state.isLobbyReady = false;
     state.lobbyMessages = [];
     if (restored) {
@@ -862,8 +870,9 @@ function bindEvents() {
     saveActiveSession();
   });
   on('joinByCode', 'click', () => {
-    if (roomCodeInput && roomCodeInput.value.trim()) {
-      handleJoinRoom(roomCodeInput.value);
+    const rawCode = roomCodeInput ? roomCodeInput.value.trim() : '';
+    if (rawCode.length >= 4) {
+      handleJoinRoom(rawCode);
     } else {
       showToast('Введите 4-значный код комнаты.', 'error');
     }
@@ -924,19 +933,27 @@ function bindEvents() {
 
   on('lobbyTone', 'change', (e) => {
     if (state.currentCampaign) {
-      state.currentCampaign.tone = e.target.value;
+      const nextTone = e.target.value;
+      state.currentCampaign.tone = nextTone;
       const badge = qs('#lobbyToneTag');
-      if (badge) badge.textContent = t(e.target.value);
+      if (badge) badge.textContent = t(nextTone);
       saveActiveSession();
+      if (state.user && state.currentCampaign.id) {
+        api.updateCampaign(state.currentCampaign.id, { tone: nextTone }).catch(() => {});
+      }
     }
   });
 
   on('lobbyDifficulty', 'change', (e) => {
     if (state.currentCampaign) {
-      state.currentCampaign.difficulty = e.target.value;
+      const nextDiff = e.target.value;
+      state.currentCampaign.difficulty = nextDiff;
       const badge = qs('#lobbyDiffTag');
-      if (badge) badge.textContent = t(e.target.value);
+      if (badge) badge.textContent = t(nextDiff);
       saveActiveSession();
+      if (state.user && state.currentCampaign.id) {
+        api.updateCampaign(state.currentCampaign.id, { difficulty: nextDiff }).catch(() => {});
+      }
     }
   });
 
@@ -976,6 +993,7 @@ function bindEvents() {
     if (state.user && state.currentRoom?.room_code) {
       api.leaveRoom(state.currentRoom.room_code).catch(() => {});
     }
+    state.currentRoom = null;
     state.isLobbyReady = false;
     state.lobbyMessages = [];
     go('landing');
@@ -1694,6 +1712,11 @@ function bindEvents() {
       fileInput.addEventListener('change', (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
+        if (file.size > 1_400_000) {
+          showToast('Файл портрета слишком большой (максимум 1.4 МБ).', 'error');
+          fileInput.value = '';
+          return;
+        }
         const reader = new FileReader();
         reader.onload = () => {
           draft.avatarUrl = reader.result;
@@ -1836,7 +1859,17 @@ async function init() {
       state.user = await api.getMe();
       state.campaigns = await api.getCampaigns();
       await syncUserCharacters();
-      api.updateUserSettings(state.theme, state.language).catch(() => {});
+      const srvSettings = await api.getUserSettings().catch(() => null);
+      if (srvSettings) {
+        if (srvSettings.theme) state.theme = srvSettings.theme;
+        if (!localStorage.getItem('language') && (srvSettings.language === 'ru' || srvSettings.language === 'en')) {
+          state.language = srvSettings.language;
+          saveLanguagePreference();
+        }
+      }
+      if (localStorage.getItem('language')) {
+        api.updateUserSettings(state.theme, state.language).catch(() => {});
+      }
     } catch {
       storage.removeUserCode();
       state.user = null;

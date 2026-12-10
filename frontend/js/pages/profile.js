@@ -468,7 +468,7 @@ export function createCharacterPage() {
               <div class="space-y-3 text-left">
                 <div>
                   <label class="block text-[11px] uppercase tracking-[0.14em] text-[#c88b3a] mb-1.5">${t('appearancePromptLabel')}</label>
-                  <textarea id="charAppearancePrompt" rows="3" placeholder="${t('appearancePromptPlaceholder')}" class="ds-input !text-xs resize-y">${escapeHtml(draft.appearance || '')}</textarea>
+                  <textarea id="charAppearancePrompt" rows="3" maxlength="1000" placeholder="${t('appearancePromptPlaceholder')}" class="ds-input !text-xs resize-y">${escapeHtml(draft.appearance || '')}</textarea>
                 </div>
 
                 <div>
@@ -513,7 +513,7 @@ export function createCharacterPage() {
               <div class="grid sm:grid-cols-2 gap-4">
                 <div class="sm:col-span-2">
                   <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">${t('heroNameLabel')}</label>
-                  <input id="charName" type="text" value="${escapeHtml(draft.name || '')}" placeholder="${t('heroNamePlaceholder')}" class="ds-input" />
+                  <input id="charName" type="text" maxlength="100" value="${escapeHtml(draft.name || '')}" placeholder="${t('heroNamePlaceholder')}" class="ds-input" />
                 </div>
 
                 <div>
@@ -539,7 +539,7 @@ export function createCharacterPage() {
 
               <div>
                 <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">${t('heroDescLabel')}</label>
-                <textarea id="charDescription" rows="4" placeholder="${t('heroDescPlaceholder')}" class="ds-input resize-y">${escapeHtml(draft.description || '')}</textarea>
+                <textarea id="charDescription" rows="4" maxlength="4000" placeholder="${t('heroDescPlaceholder')}" class="ds-input resize-y">${escapeHtml(draft.description || '')}</textarea>
               </div>
             </div>
 
