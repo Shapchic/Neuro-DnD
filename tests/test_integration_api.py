@@ -1349,3 +1349,151 @@ def test_logger_writes_to_rotating_file(isolated_env):
         h.close()
         base.removeHandler(h)
     logger_mod._configured = False
+
+
+def test_patch_campaign_metadata_and_permissions(client: TestClient):
+    owner_code, _ = _register_user(client, "CampOwner", "campowner@lordran.org")
+    other_code, _ = _register_user(client, "CampStranger", "stranger@lordran.org")
+
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": owner_code},
+        json={"name": "Undead Parish", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+    camp_id = camp["id"]
+
+    # Valid PATCH updates tone, difficulty, and name
+    r_ok = client.patch(
+        f"/api/campaigns/{camp_id}",
+        headers={"X-User-Code": owner_code},
+        json={"name": "Anor Londo", "tone": "epic_fantasy", "difficulty": "hard"},
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    updated = r_ok.json()
+    assert updated["name"] == "Anor Londo"
+    assert updated["tone"] == "epic_fantasy"
+    assert updated["difficulty"] == "hard"
+
+    # Persisted on disk
+    r_get = client.get(f"/api/campaigns/{camp_id}", headers={"X-User-Code": owner_code})
+    assert r_get.status_code == 200
+    assert r_get.json()["meta"]["tone"] == "epic_fantasy"
+    assert r_get.json()["meta"]["difficulty"] == "hard"
+
+    # Empty / whitespace values -> 422
+    for bad_payload in ({"name": "   "}, {"tone": ""}, {"difficulty": "   "}):
+        r_bad = client.patch(
+            f"/api/campaigns/{camp_id}",
+            headers={"X-User-Code": owner_code},
+            json=bad_payload,
+        )
+        assert r_bad.status_code == 422
+
+    # Another user cannot patch owner's campaign
+    r_other = client.patch(
+        f"/api/campaigns/{camp_id}",
+        headers={"X-User-Code": other_code},
+        json={"difficulty": "easy"},
+    )
+    assert r_other.status_code in (403, 404)
+
+
+def test_dice_roll_custom_range_and_bounds(client: TestClient):
+    user_code, _ = _register_user(client, "DiceRoller", "dice@lordran.org")
+    hdr = {"X-User-Code": user_code}
+
+    for sides in (2, 3, 20, 100):
+        r = client.post("/api/dice/roll", headers=hdr, json={"sides": sides})
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data["sides"] == sides
+        assert 1 <= data["result"] <= sides
+
+    for invalid_sides in (1, 0, -5, 101):
+        r_bad = client.post("/api/dice/roll", headers=hdr, json={"sides": invalid_sides})
+        assert r_bad.status_code == 400
+
+
+def test_room_campaign_id_and_cleanup_on_host_leave(client: TestClient):
+    host_code, _ = _register_user(client, "LobbyHost", "lhost@lordran.org")
+    guest_code, _ = _register_user(client, "LobbyGuest", "lguest@lordran.org")
+
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": host_code},
+        json={"name": "Painted World", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+
+    r_create = client.post(
+        "/api/rooms",
+        headers={"X-User-Code": host_code},
+        json={"is_public": True, "name": "Painted Lobby", "campaign_id": camp["id"]},
+    )
+    assert r_create.status_code == 200, r_create.text
+    room = r_create.json()
+    room_code = room["room_code"]
+    assert room["campaign_id"] == camp["id"]
+
+    # Guest joins
+    r_join = client.post(
+        "/api/rooms/join",
+        headers={"X-User-Code": guest_code},
+        json={"room_code": room_code},
+    )
+    assert r_join.status_code == 200
+    assert r_join.json()["room"]["campaign_id"] == camp["id"]
+
+    # Host leaves -> room is closed and removed from /api/rooms/public and /{room_code}
+    r_leave = client.post(f"/api/rooms/{room_code}/leave", headers={"X-User-Code": host_code})
+    assert r_leave.status_code == 200
+    assert r_leave.json()["closed"] is True
+    assert client.get("/api/rooms/public").json() == []
+    assert client.get(f"/api/rooms/{room_code}", headers={"X-User-Code": host_code}).status_code == 404
+
+
+def test_overload_message_contains_http_503():
+    from server.core.limiter import OVERLOAD_MESSAGE
+    assert "503" in OVERLOAD_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_generate_cached_image_asset_hashes_reference_via_to_thread(isolated_env, monkeypatch):
+    import asyncio
+    import threading
+    from server.api import images as images_api
+
+    ref_file = config.IMAGES_DIR / "hero_ref_async.png"
+    ref_file.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRasync_ref")
+
+    thread_calls = []
+    hash_threads = []
+    real_to_thread = asyncio.to_thread
+    real_sha256 = images_api.comfy_image._file_sha256
+
+    async def spy_to_thread(func, /, *args, **kwargs):
+        thread_calls.append(getattr(func, "__name__", str(func)))
+        return await real_to_thread(func, *args, **kwargs)
+
+    def spy_sha256(path):
+        hash_threads.append(threading.current_thread() is threading.main_thread())
+        return real_sha256(path)
+
+    def fake_generate_image(**kwargs):
+        out_file = config.IMAGES_DIR / "out_async_ref.png"
+        out_file.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRgenerated")
+        return [str(out_file)]
+
+    monkeypatch.setattr(images_api.asyncio, "to_thread", spy_to_thread)
+    monkeypatch.setattr(images_api.comfy_image, "_file_sha256", spy_sha256)
+    monkeypatch.setattr(images_api.comfy_image, "generate_image", fake_generate_image)
+
+    url, cached = await images_api.generate_cached_image_asset(
+        prompt="Moonlit keep",
+        reference_image_path=ref_file,
+    )
+    assert cached is False
+    assert url.startswith("/data/images/")
+    assert "_read_ref_hash" in thread_calls
+    assert "is_file" in thread_calls
+    assert "fake_generate_image" in thread_calls
+    assert hash_threads == [False]

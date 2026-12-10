@@ -5,7 +5,7 @@ from fastapi import HTTPException, status
 
 from server.core import config
 
-OVERLOAD_MESSAGE = "Сервер генерации перегружен. Пожалуйста, подождите..."
+OVERLOAD_MESSAGE = "Сервер генерации перегружен (HTTP 503). Пожалуйста, подождите..."
 
 
 class InferenceLimiter:

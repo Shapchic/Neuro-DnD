@@ -90,6 +90,7 @@ class RoomPlayerInfo(BaseModel):
 class Room(BaseModel):
     room_code: str
     host_user_code: str
+    campaign_id: Optional[str] = None
     name: Optional[str] = None
     is_public: bool = False
     players: List[str] = [] # List of user_codes
@@ -171,6 +172,7 @@ class CharacterRecord(CharacterPayload):
 class CreateRoomRequest(BaseModel):
     is_public: bool
     name: Optional[str] = Field(default=None, max_length=120)
+    campaign_id: Optional[str] = Field(default=None, max_length=64)
     hero_name: Optional[str] = Field(default=None, max_length=100)
     hero_class: Optional[str] = Field(default=None, max_length=64)
     avatar_url: Optional[str] = Field(default=None, max_length=2000000)
@@ -225,6 +227,7 @@ class PublicRoomSummary(BaseModel):
 class RoomDetailsResponse(BaseModel):
     room_code: str
     host_user_code: str
+    campaign_id: Optional[str] = None
     name: Optional[str] = None
     is_public: bool = False
     players: List[str] = []
@@ -243,6 +246,18 @@ class CreateCampaignRequest(BaseModel):
     @classmethod
     def validate_non_empty_fields(cls, v: str) -> str:
         return _require_non_empty(v, "Field")
+
+class UpdateCampaignRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    tone: Optional[str] = Field(default=None, min_length=1, max_length=50)
+    difficulty: Optional[str] = Field(default=None, min_length=1, max_length=32)
+
+    @field_validator("name", "tone", "difficulty")
+    @classmethod
+    def validate_optional_non_empty_fields(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None:
+            return _require_non_empty(v, "Field")
+        return v
 
 class CampaignDetailsResponse(BaseModel):
     meta: CampaignMeta

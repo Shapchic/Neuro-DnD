@@ -10,7 +10,7 @@ from starlette import status
 
 from server.core import storage
 from server.core.models import (
-    CreateCampaignRequest, CampaignMeta, CampaignJournal, Message,
+    CreateCampaignRequest, UpdateCampaignRequest, CampaignMeta, CampaignJournal, Message,
     CampaignDetailsResponse, AddJournalEntryRequest,
     SaveCheckpointRequest, CheckpointSummary,
 )
@@ -97,6 +97,38 @@ async def get_campaign_details(
         meta=CampaignMeta(**meta_data),
         journal=CampaignJournal(**journal_data)
     )
+
+
+@router.patch("/{campaign_id}", response_model=CampaignMeta)
+async def update_campaign(
+    campaign_id: str,
+    request: UpdateCampaignRequest,
+    user_code: str = Depends(get_current_user_code),
+):
+    """Updates metadata (name, tone, difficulty) of a campaign owned by the current user."""
+    meta_path = storage.get_campaign_meta_file(user_code, campaign_id)
+    if not meta_path:
+        raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
+
+    if not await storage.path_exists_async(meta_path):
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+
+    updates = {k: v for k, v in request.model_dump(exclude_unset=True).items() if v is not None}
+    result_holder: dict[str, CampaignMeta] = {}
+
+    def _updater(meta_data):
+        if not meta_data:
+            raise HTTPException(status_code=404, detail="Campaign not found.")
+        current = CampaignMeta(**meta_data)
+        if current.host_user_code != user_code:
+            raise HTTPException(status_code=403, detail="Only the campaign owner can update this campaign.")
+        updated = current.model_copy(update=updates) if updates else current
+        result_holder["meta"] = updated
+        return updated.model_dump()
+
+    await storage.update_json_async(meta_path, _updater)
+    logger.info("Updated campaign %s for user %s (fields=%s)", campaign_id, user_code, list(updates.keys()))
+    return result_holder["meta"]
 
 
 @router.post("/{campaign_id}/journal", response_model=CampaignJournal)

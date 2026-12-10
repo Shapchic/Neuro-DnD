@@ -81,6 +81,7 @@ async def _build_room_response(room_dict: dict) -> RoomDetailsResponse:
     return RoomDetailsResponse(
         room_code=room_dict["room_code"],
         host_user_code=room_dict["host_user_code"],
+        campaign_id=room_dict.get("campaign_id"),
         name=room_dict.get("name"),
         is_public=bool(room_dict.get("is_public", False)),
         players=players,
@@ -123,9 +124,11 @@ async def create_room(
             if not any(r.get('room_code') == room_code for r in all_rooms):
                 break
 
+        clean_campaign_id = (request.campaign_id or "").strip() or None
         new_room = Room(
             room_code=room_code,
             host_user_code=user_code,
+            campaign_id=clean_campaign_id,
             name=request.name or f"Room {room_code}",
             is_public=request.is_public,
             players=[user_code],
@@ -310,25 +313,37 @@ async def leave_room(
     room_code: str,
     user_code: str = Depends(get_current_user_code),
 ):
-    """Removes the current player's ready state (and player entry if non-host) on lobby exit."""
+    """Removes the player from the room, or deletes the room when the host leaves or it becomes empty."""
     target_code = room_code.strip().upper()
 
-    def _mutator(all_rooms: list) -> bool:
-        room = next((r for r in all_rooms if r.get('room_code') == target_code), None)
-        if not room:
-            return False
+    def _mutator(all_rooms: list) -> dict:
+        idx = next((i for i, r in enumerate(all_rooms) if r.get('room_code') == target_code), -1)
+        if idx < 0:
+            return {"existed": False, "closed": False}
 
+        room = all_rooms[idx]
         ready_list = list(room.get("ready_players") or [])
         if user_code in ready_list:
             ready_list.remove(user_code)
             room["ready_players"] = ready_list
 
-        if user_code != room.get("host_user_code") and user_code in room.get("players", []):
-            room["players"].remove(user_code)
-        return True
+        players = list(room.get("players") or [])
+        if user_code in players:
+            players.remove(user_code)
+        room["players"] = players
 
-    existed = await storage.room_store.mutate(_mutator)
-    if not existed:
+        # Close and remove room if the host leaves or no participants remain
+        if user_code == room.get("host_user_code") or len(players) == 0:
+            all_rooms.pop(idx)
+            return {"existed": True, "closed": True}
+
+        return {"existed": True, "closed": False}
+
+    outcome = await storage.room_store.mutate(_mutator)
+    if not outcome["existed"]:
         return {"message": "Room already removed"}
-    logger.info("User %s left room %s", user_code, target_code)
-    return {"message": "Left room", "room_code": target_code}
+    if outcome["closed"]:
+        logger.info("Room %s closed and removed (triggered by user %s)", target_code, user_code)
+    else:
+        logger.info("User %s left room %s", user_code, target_code)
+    return {"message": "Left room", "room_code": target_code, "closed": outcome["closed"]}

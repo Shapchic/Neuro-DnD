@@ -1,3 +1,4 @@
+import random
 from fastapi import APIRouter, Depends, HTTPException
 
 from server.game_logic import dice as dice_logic
@@ -17,13 +18,13 @@ async def roll_dice(
 ):
     """
     Performs a server-side dice roll.
-    This can be used for actions that require server validation.
+    Supports standard RPG dice via game_logic.dice and custom 2..100 sided rolls.
     """
-    if request.sides not in dice_logic.VALID_DICE_SIDES:
+    if request.sides < 2 or request.sides > 100:
         logger.warning("Invalid dice roll request by user %s: sides=%s", user_code, request.sides)
         raise HTTPException(
             status_code=400,
-            detail=f"Invalid sides. Valid options are: {dice_logic.VALID_DICE_SIDES}"
+            detail="Invalid sides. Allowed range is 2..100."
         )
 
     if request.sides == 100:
@@ -34,7 +35,12 @@ async def roll_dice(
             result=roll_result["result"],
             parts={"tens": roll_result["tens"], "ones": roll_result["ones"]}
         )
-    else:
+    elif request.sides in dice_logic.VALID_DICE_SIDES:
         result = dice_logic.roll(sides=request.sides, seed=request.seed)
         logger.debug("User %s rolled d%s -> %s", user_code, request.sides, result)
+        return DiceRoll(sides=request.sides, result=result)
+    else:
+        rng = random.Random(request.seed) if request.seed is not None else random
+        result = rng.randint(1, request.sides)
+        logger.debug("User %s rolled custom d%s -> %s", user_code, request.sides, result)
         return DiceRoll(sides=request.sides, result=result)

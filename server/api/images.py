@@ -146,9 +146,17 @@ async def generate_cached_image_asset(
     neg = negative_prompt if negative_prompt is not None else DEFAULT_NEGATIVE_PROMPT
     effective_seed = seed if seed is not None else 0
 
+    ref_hash: Optional[str] = None
     ref_hash_prefix = ""
-    if reference_image_path and reference_image_path.exists() and reference_image_path.is_file():
-        ref_hash_prefix = f"[ref:{comfy_image._file_sha256(reference_image_path)[:16]}] "
+    if reference_image_path:
+        def _read_ref_hash() -> Optional[str]:
+            if reference_image_path.exists() and reference_image_path.is_file():
+                return comfy_image._file_sha256(reference_image_path)
+            return None
+
+        ref_hash = await asyncio.to_thread(_read_ref_hash)
+        if ref_hash:
+            ref_hash_prefix = f"[ref:{ref_hash[:16]}] "
     cache_prompt = f"{ref_hash_prefix}{prompt}" if ref_hash_prefix else prompt
 
     cached = await asyncio.to_thread(
@@ -191,7 +199,7 @@ async def generate_cached_image_asset(
             "filename_prefix": filename_prefix,
             "timeout": config.COMFYUI_TIMEOUT,
         }
-        if reference_image_path and reference_image_path.exists() and reference_image_path.is_file():
+        if ref_hash and await asyncio.to_thread(reference_image_path.is_file):
             gen_kwargs["reference_image_path"] = reference_image_path
 
         paths = await asyncio.to_thread(comfy_image.generate_image, **gen_kwargs)
