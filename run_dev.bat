@@ -14,7 +14,6 @@ REM Ensure service folders exist
 if not exist "data" mkdir "data"
 if not exist "data\images" mkdir "data\images"
 if not exist "data\cache" mkdir "data\cache"
-if not exist "data\users" mkdir "data\users"
 if not exist "data\logs" mkdir "data\logs"
 
 echo ==============================================================

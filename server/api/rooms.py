@@ -20,6 +20,7 @@ from server.core.models import (
     RoomDetailsResponse,
 )
 from server.api.auth import get_current_user_code
+from server.db import characters_repo, users_repo
 from server.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -44,16 +45,13 @@ async def _resolve_player_hero(room_dict: dict, user_code: str) -> dict:
     ):
         return hero
 
-    chars_file = storage.get_user_characters_file(user_code)
-    if chars_file:
-        chars = await storage.read_json_async(chars_file)
-        if isinstance(chars, list) and len(chars) > 0 and isinstance(chars[0], dict):
-            first = chars[0]
-            return {
-                "hero_name": first.get("name"),
-                "hero_class": first.get("classId"),
-                "avatar_url": first.get("avatarUrl") or None,
-            }
+    primary = await characters_repo.get_primary_character_async(user_code)
+    if primary is not None:
+        return {
+            "hero_name": primary.name,
+            "hero_class": primary.classId,
+            "avatar_url": primary.avatarUrl or None,
+        }
     return {}
 
 
@@ -96,10 +94,9 @@ async def _build_room_response(room_dict: dict, viewer_user_code: Optional[str] 
         if p_code in ready_set:
             public_ready.append(pid)
 
-        profile_path = storage.get_user_profile_file(p_code)
-        profile_data = await storage.read_json_async(profile_path) if profile_path else None
-        username = (profile_data or {}).get("username") or f"Player_{pid[2:6]}"
-        user_avatar = (profile_data or {}).get("avatar_url")
+        user_profile = await users_repo.get_user_by_code_async(p_code)
+        username = (user_profile.username if user_profile else None) or f"Player_{pid[2:6]}"
+        user_avatar = user_profile.avatar_url if user_profile else None
         hero_meta = await _resolve_player_hero(room_dict, p_code)
 
         players_info.append(
@@ -438,9 +435,8 @@ async def post_room_chat(
             hero_meta = await _resolve_player_hero(existing_room, user_code)
             fallback_sender = hero_meta.get("hero_name") or ""
         if not fallback_sender:
-            profile_path = storage.get_user_profile_file(user_code)
-            profile_data = await storage.read_json_async(profile_path) if profile_path else None
-            fallback_sender = (profile_data or {}).get("username") or "Player"
+            user_profile = await users_repo.get_user_by_code_async(user_code)
+            fallback_sender = (user_profile.username if user_profile else None) or "Player"
 
     sender_pid = derive_public_player_id(user_code)
     channel = request.channel or "lobby"

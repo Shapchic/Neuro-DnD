@@ -148,7 +148,14 @@ class UserProfileResponse(BaseModel):
 
 class AuthResponse(BaseModel):
     user_code: str
+    session_token: Optional[str] = None
+    expires_at: Optional[datetime] = None
     profile: UserProfileResponse
+
+
+class LogoutResponse(BaseModel):
+    revoked: bool = True
+    revoked_count: int = 1
 
 # Characters
 class CharacterItem(BaseModel):

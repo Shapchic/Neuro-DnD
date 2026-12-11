@@ -7,6 +7,7 @@ from pathlib import Path
 from server.api import auth, users, rooms, campaigns, dice, ai, characters, images
 from server.core import storage
 from server.core.config import ROOT_DIR, IMAGES_DIR
+from server.db import init_db_async, sessions_repo
 from server.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -15,6 +16,8 @@ logger = get_logger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await storage.ensure_data_files_async()
+    await init_db_async()
+    await sessions_repo.cleanup_expired_sessions_async()
     logger.info("Neuro D&D API starting up")
     yield
     flushed = await storage.room_store.flush()
