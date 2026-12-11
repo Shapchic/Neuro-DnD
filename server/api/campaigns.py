@@ -15,6 +15,9 @@ from server.core.models import (
     SaveCheckpointRequest, CheckpointSummary,
 )
 from server.api.auth import get_current_user_code
+from server.utils.logger import get_logger
+
+logger = get_logger("api.campaigns")
 
 router = APIRouter(prefix="/campaigns", tags=["Campaigns"])
 
@@ -39,11 +42,11 @@ async def create_campaign(
     )
 
     meta_path = storage.get_campaign_meta_file(user_code, str(new_campaign_meta.id))
-    await storage.write_json_async(meta_path, new_campaign_meta.dict())
+    await storage.write_json_async(meta_path, new_campaign_meta.model_dump())
 
     journal_path = storage.get_campaign_journal_file(user_code, str(new_campaign_meta.id))
     initial_journal = CampaignJournal()
-    await storage.write_json_async(journal_path, initial_journal.dict())
+    await storage.write_json_async(journal_path, initial_journal.model_dump())
 
     return new_campaign_meta
 
@@ -118,7 +121,7 @@ async def add_journal_entry(
         journal = CampaignJournal(**journal_data)
         journal.entries.append(request.message)
         result_holder["journal"] = journal
-        return journal.dict()
+        return journal.model_dump()
 
     await storage.update_json_async(journal_path, _updater)
     return result_holder["journal"]
@@ -261,4 +264,5 @@ async def delete_campaign(
         await asyncio.to_thread(shutil.rmtree, campaign_path)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     except Exception as e:
+        logger.exception("Failed to delete campaign %s: %s", campaign_id, e)
         raise HTTPException(status_code=500, detail=f"Failed to delete campaign: {e}")

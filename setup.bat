@@ -23,6 +23,12 @@ echo [*] Upgrading pip...
 python -m pip install --upgrade pip --quiet
 echo [*] Installing dependencies from requirements.txt...
 pip install -r requirements.txt --quiet
+if %ERRORLEVEL% NEQ 0 (
+    echo [!] ERROR: Failed to install dependencies from requirements.txt.
+    echo     Please verify Python version, network access, and pip configuration.
+    pause
+    exit /b 1
+)
 
 REM 3. Configuration file
 if not exist .env (
@@ -38,7 +44,8 @@ if not exist "data" mkdir "data"
 if not exist "data\images" mkdir "data\images"
 if not exist "data\cache" mkdir "data\cache"
 if not exist "data\users" mkdir "data\users"
-echo [+] Directories ready: data/images, data/cache, data/users
+if not exist "data\logs" mkdir "data\logs"
+echo [+] Directories ready: data/images, data/cache, data/users, data/logs
 
 REM 5. Network & Inference Services Connectivity Check
 echo.

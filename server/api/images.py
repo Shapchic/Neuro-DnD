@@ -14,6 +14,9 @@ from server.core.models import (
 )
 from server.api.auth import get_current_user_code
 from server.utils import image_cache
+from server.utils.logger import get_logger
+
+logger = get_logger("api.images")
 
 router = APIRouter(prefix="/images", tags=["Images"])
 
@@ -164,7 +167,8 @@ async def try_generate_scene_asset(
             queue_timeout=15.0,
         )
         return url
-    except Exception:
+    except Exception as exc:
+        logger.warning("Best-effort scene image generation skipped (%s): %s", kind, exc)
         return None
 
 
@@ -194,10 +198,13 @@ async def generate_hero_portrait(
     except HTTPException:
         raise
     except (TimeoutError, asyncio.TimeoutError) as exc:
+        logger.warning("Portrait generation timed out: %s", exc)
         raise HTTPException(status_code=504, detail=f"Image generation timed out: {exc}")
     except (urllib.error.URLError, urllib.error.HTTPError, ConnectionError, OSError) as exc:
+        logger.warning("Portrait generation service unavailable: %s", exc)
         raise HTTPException(status_code=503, detail=f"Image generation service is unavailable: {exc}")
     except Exception as exc:
+        logger.exception("Failed to generate portrait: %s", exc)
         raise HTTPException(status_code=503, detail=f"Failed to generate portrait: {exc}")
 
 
@@ -232,8 +239,11 @@ async def generate_scene_image(
     except HTTPException:
         raise
     except (TimeoutError, asyncio.TimeoutError) as exc:
+        logger.warning("Scene image generation timed out: %s", exc)
         raise HTTPException(status_code=504, detail=f"Image generation timed out: {exc}")
     except (urllib.error.URLError, urllib.error.HTTPError, ConnectionError, OSError) as exc:
+        logger.warning("Scene image generation service unavailable: %s", exc)
         raise HTTPException(status_code=503, detail=f"Image generation service is unavailable: {exc}")
     except Exception as exc:
+        logger.exception("Failed to generate scene image: %s", exc)
         raise HTTPException(status_code=503, detail=f"Failed to generate scene image: {exc}")

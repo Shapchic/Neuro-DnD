@@ -7,12 +7,17 @@ from pathlib import Path
 from server.api import auth, users, rooms, campaigns, dice, ai, characters, images
 from server.core import storage
 from server.core.config import ROOT_DIR, IMAGES_DIR
+from server.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logger.info("Neuro D&D API starting up")
     yield
-    await storage.room_store.flush()
+    flushed = await storage.room_store.flush()
+    logger.info("Neuro D&D API shutting down (rooms flushed=%s)", flushed)
 
 
 # --- App Initialization ---

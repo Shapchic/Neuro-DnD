@@ -1026,3 +1026,29 @@ def test_ai_status_endpoint(client: TestClient):
     assert data["status"] == "ready"
     assert "concurrency" in data
     assert "image_cache" in data
+
+
+def test_logger_writes_to_rotating_file(isolated_env):
+    import logging
+    from server.utils import logger as logger_mod
+
+    # Reset configuration so isolated_env DATA_DIR/logs is used
+    base = logging.getLogger("neuro_dnd")
+    for h in list(base.handlers):
+        h.close()
+        base.removeHandler(h)
+    logger_mod._configured = False
+
+    log = logger_mod.get_logger("test_audit")
+    log.info("Structured logger test entry")
+    for h in base.handlers:
+        h.flush()
+
+    log_file = isolated_env / "data" / "logs" / "server.log"
+    assert log_file.exists()
+    assert "Structured logger test entry" in log_file.read_text(encoding="utf-8")
+
+    for h in list(base.handlers):
+        h.close()
+        base.removeHandler(h)
+    logger_mod._configured = False

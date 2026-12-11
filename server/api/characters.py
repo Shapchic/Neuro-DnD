@@ -6,6 +6,9 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from server.core import storage
 from server.core.models import CharacterPayload, CharacterRecord
 from server.api.auth import get_current_user_code
+from server.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/characters", tags=["Characters"])
 
@@ -58,6 +61,7 @@ async def create_character(
         return characters
 
     await storage.update_json_async(chars_file, _updater, default_factory=list)
+    logger.info("Created character %s for user %s", created_holder["record"].id, user_code)
     return created_holder["record"]
 
 
@@ -102,6 +106,7 @@ async def update_character(
             -1,
         )
         if idx < 0:
+            logger.warning("Character update failed: %s not found for user %s", character_id, user_code)
             raise HTTPException(status_code=404, detail="Character not found.")
 
         existing = characters[idx]
@@ -119,6 +124,7 @@ async def update_character(
         return characters
 
     await storage.update_json_async(chars_file, _updater, default_factory=list)
+    logger.info("Updated character %s for user %s", character_id, user_code)
     return updated_holder["record"]
 
 
@@ -136,8 +142,10 @@ async def delete_character(
         characters = list(current) if isinstance(current, list) else []
         next_chars = [c for c in characters if not (isinstance(c, dict) and str(c.get("id")) == character_id)]
         if len(next_chars) == len(characters):
+            logger.warning("Character delete failed: %s not found for user %s", character_id, user_code)
             raise HTTPException(status_code=404, detail="Character not found.")
         return next_chars
 
     await storage.update_json_async(chars_file, _updater, default_factory=list)
+    logger.info("Deleted character %s for user %s", character_id, user_code)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

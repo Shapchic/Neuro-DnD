@@ -23,12 +23,22 @@ Neuro D&D - это настольная ролевая игра на базе AI
     ```bash
     setup.bat
     ```
-    После выполнения скрипта будет создан файл `.env` на основе `.env.example`. При необходимости отредактируйте параметры подключения к локальному сервису Qwen:
+    После выполнения скрипта будет создан файл `.env` на основе `.env.example`. При необходимости отредактируйте параметры подключения к локальному сервису Qwen/ComfyUI, лимитам GPU и кэшу:
     ```ini
     QWEN_API_URL=http://100.126.92.69:11434/api/generate
     QWEN_TEXT_MODEL=qwen-text
-    QWEN_IMAGE_MODEL=qwen-image
+    QWEN_IMAGE_MODEL=qwen_image_2.1_turbo_Q4_K_M.gguf
     QWEN_TIMEOUT=120.0
+    MAX_CONCURRENT_TEXT_GENERATIONS=2
+    MAX_CONCURRENT_IMAGE_GENERATIONS=1
+    ENABLE_IMAGE_CACHE=true
+    MAX_IMAGE_CACHE_MB=1024
+    ```
+
+    Для запуска автотестов установите dev-зависимости:
+    ```bash
+    pip install -r requirements-dev.txt
+    pytest -v
     ```
 
 3.  **Запуск сервера:**
@@ -54,10 +64,9 @@ Neuro D&D - это настольная ролевая игра на базе AI
 - **Галерея сгенерированных изображений** (UI компонент для просмотра всех картинок кампании)
 
 **Основные файлы:**
-- `server/game_logic/` — игровые механики
-- `server/ai/dm_handler.py` — взаимодействие с AI DM
-- `server/api/game_routes.py` — игровые endpoints
-- `frontend/js/components/image_gallery.js` — галерея картинок
+- `server/game_logic/` — игровые механики (`engine.py`, `rules.py`, `dice.py`, `prompts/`)
+- `server/api/ai.py` — взаимодействие с AI DM (Ollama / Qwen, SSE-стриминг)
+- `frontend/js/image_display.js` — отображение и галерея сцен кампании
 
 ---
 
@@ -73,8 +82,8 @@ Neuro D&D - это настольная ролевая игра на базе AI
 - Смотришь за тем, чтобы все части проекта работали вместе
 
 **Основные файлы:**
-- `server/ai/image_generator.py` — связь с локальной нейросетью для картинок
-- `server/api/image_routes.py` — endpoints типа `/generate-enemy` или `/get-location-image`
+- `image.py`, `qwen_api.json` — связь с ComfyUI для генерации изображений по WebSocket
+- `server/api/images.py` — эндпоинты `/api/images/generate-portrait` и `/api/images/generate-scene`
 
 ---
 
@@ -107,13 +116,13 @@ Neuro D&D - это настольная ролевая игра на базе AI
 - **Сохранение и кэширование сгенерированных картинок** (чтобы одно и то же не генерилось дважды)
 
 **Основные файлы:**
-- `server/main.py` — точка входа FastAPI
-- `server/auth/` — аутентификация
-- `server/database/` — работа с данными
-- `data/` — структура данных (включая `data/images/`)
-- `setup.bat`, `run_dev.bat` — скрипты развертывания
-- `server/utils/logger.py` — система логирования
-- `server/utils/image_cache.py` — кэш картинок
+- `server/main.py` — точка входа FastAPI, lifespan и раздача `/data/images`
+- `server/api/` — роутеры (`auth.py`, `users.py`, `rooms.py`, `campaigns.py`, `characters.py`, `dice.py`, `ai.py`, `images.py`)
+- `server/core/` — конфигурация, модели, безопасность, лимитер GPU (`limiter.py`) и асинхронное хранилище (`storage.py`, `InMemoryRoomStore`)
+- `data/` — структура данных (`users/`, `images/`, `cache/`, `logs/`, `rooms.json`, `index.json`)
+- `setup.bat`, `run_dev.bat`, `check_services.py` — скрипты развертывания и диагностики
+- `server/utils/logger.py` — централизованное логирование с ротацией
+- `server/utils/image_cache.py` — дисковый кэш картинок с LRU-очисткой
 
 ---
 
