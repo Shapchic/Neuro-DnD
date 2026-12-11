@@ -69,10 +69,23 @@ function persistHeroInventory() {
 const MAX_API_WINDOW = 8;
 
 function buildStructuredContext(hero) {
+  const firstScene = state.sceneHistory?.[0]?.role === 'assistant' ? state.sceneHistory[0].content : '';
+  const partyList = (Array.isArray(state.currentRoom?.players_info) ? state.currentRoom.players_info : [])
+    .map((p) => {
+      if (!p) return '';
+      if (p.hero_name) return `${p.hero_name} (${p.hero_class || p.username || 'Спутник'})`;
+      return p.username || '';
+    })
+    .filter(Boolean);
+
   const ctx = {
     location: state.currentSceneCaption || null,
     active_enemy: state.activeEnemyVisual?.name || null,
     has_scene_image: Boolean(state.currentSceneImage || (state.sceneImages && state.sceneImages.length > 0)),
+    plot: String(state.currentCampaign?.plot || firstScene || '').trim() || null,
+    visited_locations: (state.visitedLocations || []).slice(-10).map((v) => v?.name).filter(Boolean),
+    journal_summary: (state.journalEntries || []).slice(0, 10).map((j) => j?.title).filter(Boolean),
+    party: partyList,
   };
   if (hero) {
     const maxHp = computeMaxHp(hero.classId, hero.stats);
@@ -86,8 +99,10 @@ function buildStructuredContext(hero) {
       max_hp: maxHp,
       stats: hero.stats || {},
       equipped: (hero.inventory || []).filter((i) => i.equipped).map((i) => i.name),
+      backpack: (hero.inventory || []).filter((i) => !i.equipped).map((i) => i.name),
       traits: hero.traits || [],
       abilities: (hero.abilities || []).map((a) => (typeof a === 'string' ? a : a?.name)).filter(Boolean),
+      description: String(hero.description || '').trim(),
       appearance: String(hero.appearance || hero.description || '').trim(),
       avatar_url:
         hero.avatarUrl && !String(hero.avatarUrl).startsWith('data:')
@@ -115,54 +130,93 @@ function buildCompactHeroIntro(hero) {
 
 let sceneIllustrationInFlight = false;
 
+function extractCleanSceneNarrative(text) {
+  return String(text || '')
+    .replace(/^#{1,4}\s*(?:Часть\s+\S+(?:\s*[:\-–]\s*Сцен[а-я]*)?|Part\s+\S+(?:\s*[:\-–]\s*Scene)?|Сцена|Scene)[^\n]*\r?\n?/i, '')
+    .split(/(?:^|\n)(?:#{1,4}\s*(?:Часть\s+\S+|Part\s+\S+|Варианты\s+действий|Действия|Action\s+Options|Actions)|\*?Подсказки:\*?|\*?Actions:\*?|1\.\s)/i)[0]
+    .replace(/«[^»]{8,}»|"[^"]{8,}"/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 220);
+}
+
+function buildHeroSceneVisualPayload(rawText, activeHero, explicitHeroInScene = null) {
+  if (!activeHero) return {};
+  const heroAppearance = String(activeHero.appearance || activeHero.description || '').trim();
+  const heroAvatarUrl =
+    activeHero.avatarUrl && String(activeHero.avatarUrl).startsWith('/data/images/')
+      ? String(activeHero.avatarUrl).trim()
+      : null;
+  if (!heroAvatarUrl && !heroAppearance) return {};
+
+  let heroInScene;
+  if (typeof explicitHeroInScene === 'boolean') {
+    heroInScene = explicitHeroInScene;
+  } else {
+    const heroNameLower = String(activeHero.name || '').trim().toLowerCase();
+    const lowerScene = String(rawText || '').toLowerCase();
+    const escapedHeroName = heroNameLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const heroNameRe =
+      heroNameLower.length >= 2
+        ? new RegExp(`(?:^|[^a-zа-яё0-9_])${escapedHeroName}(?:$|[^a-zа-яё0-9_])`, 'i')
+        : null;
+    const HERO_IN_SCENE_RE =
+      /(?:^|[\s,.!?;:«"'(])(ты|тебя|тебе|тобой|твой|твоя|твоё|твое|твои|герой|героя|герою|персонаж|персонажа|путник|искатель|you|your|yourself|hero|character|adventurer|protagonist)(?:$|[\s,.!?;:»"')])/i;
+    heroInScene = Boolean((heroNameRe && heroNameRe.test(lowerScene)) || HERO_IN_SCENE_RE.test(lowerScene));
+  }
+
+  if (!heroInScene) return {};
+  const out = { hero_in_scene: true };
+  if (heroAvatarUrl) out.hero_avatar_url = heroAvatarUrl;
+  if (heroAppearance) out.hero_appearance = heroAppearance;
+  return out;
+}
+
+function persistVisualCheckpointAndRoom(url, title) {
+  saveActiveSession();
+  const isRoomOwner = !state.currentRoom || state.currentRoom.is_host !== false;
+  const cp = saveCampaignCheckpoint();
+  if (cp && state.user && state.currentCampaign?.id && isRoomOwner) {
+    api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(cp)).catch(() => {});
+  }
+  if (state.user && state.currentRoom?.room_code) {
+    api
+      .syncRoomState(state.currentRoom.room_code, {
+        scene_image: url,
+        scene_caption: state.currentSceneCaption || title,
+        location_name: state.currentLocationName || title,
+        visited_locations: Array.isArray(state.visitedLocations) ? state.visitedLocations.slice(-20) : [],
+      })
+      .catch(() => {});
+  }
+}
+
 export async function generateCurrentSceneIllustration({ randomize = false, onDone = null } = {}) {
   if (sceneIllustrationInFlight || state.isRolling || !state.user) return null;
   const lastAssistant = [...(state.sceneHistory || [])].reverse().find((h) => h.role === 'assistant' && h.content);
-  const rawScene = String(lastAssistant?.content || '')
-    .replace(/^#{1,4}\s*(?:Часть\s*1|Part\s*1)[^\n]*\r?\n?/i, '')
-    .split(/(?:^|\n)(?:#{1,4}\s*(?:Часть\s*2|Part\s*2)|\*?Подсказки:\*?|\*?Actions:\*?|1\.\s)/i)[0]
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 260);
+  const rawScene = extractCleanSceneNarrative(lastAssistant?.content);
   const title = (state.currentSceneCaption || state.currentLocationName || state.currentCampaign?.name || 'Локация').trim();
   const bodyPrompt = [title, rawScene].filter(Boolean).join('. ');
   if (!bodyPrompt) return null;
 
   const activeHero = getActiveHero();
-  const heroAppearance = String(activeHero?.appearance || activeHero?.description || '').trim();
-  const heroAvatarUrl =
-    activeHero?.avatarUrl && String(activeHero.avatarUrl).startsWith('/data/images/')
-      ? String(activeHero.avatarUrl).trim()
-      : null;
-  const heroNameLower = String(activeHero?.name || '').trim().toLowerCase();
-  const lowerScene = rawScene.toLowerCase();
-  const escapedHeroName = heroNameLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const heroNameRe =
-    heroNameLower.length >= 2
-      ? new RegExp(`(?:^|[^a-zа-яё0-9_])${escapedHeroName}(?:$|[^a-zа-яё0-9_])`, 'i')
-      : null;
-  const HERO_IN_SCENE_RE =
-    /(?:^|[\s,.!?;:«"'(])(ты|тебя|тебе|тобой|твой|твоя|твоё|твое|твои|герой|героя|герою|персонаж|персонажа|путник|искатель|you|your|yourself|hero|character|adventurer|protagonist)(?:$|[\s,.!?;:»"')])/i;
-  const heroInScene = Boolean(
-    activeHero && ((heroNameRe && heroNameRe.test(lowerScene)) || HERO_IN_SCENE_RE.test(lowerScene))
-  );
+  const heroVisual = buildHeroSceneVisualPayload(rawScene, activeHero);
 
   sceneIllustrationInFlight = true;
   setImageLoading(true, 'Рисую локацию...');
   updateSceneImageHost();
   try {
+    const promptText = heroVisual.hero_in_scene
+      ? bodyPrompt
+      : `${bodyPrompt}, dark fantasy RPG environment illustration, atmospheric moody lighting, rich details`;
     const payload = {
-      prompt: `${bodyPrompt}, dark fantasy RPG environment illustration, atmospheric moody lighting, rich details`,
+      prompt: promptText,
       kind: 'location',
       title,
       width: 768,
       height: 432,
+      ...heroVisual,
     };
-    if (heroInScene && (heroAvatarUrl || heroAppearance)) {
-      payload.hero_in_scene = true;
-      if (heroAvatarUrl) payload.hero_avatar_url = heroAvatarUrl;
-      if (heroAppearance) payload.hero_appearance = heroAppearance;
-    }
     if (randomize) {
       payload.seed = Math.floor(Math.random() * 1_000_000_000) + 1;
     }
@@ -170,20 +224,7 @@ export async function generateCurrentSceneIllustration({ randomize = false, onDo
     if (res?.url) {
       pushSceneImage({ src: res.url, type: 'location', title: res.title || title });
       state.currentSceneImage = res.url;
-      saveActiveSession();
-      const isRoomOwner = !state.currentRoom || state.currentRoom.is_host !== false;
-      const cp = saveCampaignCheckpoint();
-      if (cp && state.user && state.currentCampaign?.id && isRoomOwner) {
-        api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(cp)).catch(() => {});
-      }
-      if (state.user && state.currentRoom?.room_code) {
-        api.syncRoomState(state.currentRoom.room_code, {
-          scene_image: res.url,
-          scene_caption: state.currentSceneCaption || title,
-          location_name: state.currentLocationName || title,
-          visited_locations: Array.isArray(state.visitedLocations) ? state.visitedLocations.slice(-20) : [],
-        }).catch(() => {});
-      }
+      persistVisualCheckpointAndRoom(res.url, title);
       if (typeof onDone === 'function') onDone(res);
       return res;
     }
@@ -198,6 +239,82 @@ export async function generateCurrentSceneIllustration({ randomize = false, onDo
   }
 }
 
+async function triggerTurnSceneVisuals({ response, prevLocation, hadSceneImage, activeHero }) {
+  if (sceneIllustrationInFlight || !state.user || !response) return;
+  const meta = response.meta && typeof response.meta === 'object' ? response.meta : {};
+  if (meta.location_image) return;
+
+  const explicitLocPrompt = String(meta.location_image_prompt || '').trim();
+  const newLocation = String(meta.location || '').trim();
+  const prevNorm = String(prevLocation || '').trim().toLowerCase();
+  const locationChanged = Boolean(newLocation && newLocation.toLowerCase() !== prevNorm);
+  const narrativeSnippet = extractCleanSceneNarrative(response.text);
+
+  let locPromptToUse = '';
+  if (explicitLocPrompt) {
+    locPromptToUse = explicitLocPrompt;
+  } else if (locationChanged || narrativeSnippet.length > 20 || !hadSceneImage || newLocation) {
+    locPromptToUse = [newLocation || state.currentSceneCaption || state.currentCampaign?.name || '', narrativeSnippet]
+      .filter(Boolean)
+      .join('. ');
+  }
+
+  const enemyPrompt = String(meta.enemy_image_prompt || '').trim();
+  if (!locPromptToUse && !(enemyPrompt && !meta.enemy_image)) return;
+
+  const title = (newLocation || state.currentSceneCaption || state.currentLocationName || 'Локация').trim();
+  const heroVisual = buildHeroSceneVisualPayload(
+    `${locPromptToUse} ${narrativeSnippet}`,
+    activeHero,
+    typeof meta.hero_in_scene === 'boolean' ? meta.hero_in_scene : null
+  );
+
+  sceneIllustrationInFlight = true;
+  setImageLoading(true, locPromptToUse ? 'Рисую локацию...' : 'Рисую сцену...');
+  updateSceneImageHost();
+  try {
+    if (locPromptToUse) {
+      const scenePrompt = heroVisual.hero_in_scene
+        ? locPromptToUse
+        : `${locPromptToUse}, dark fantasy RPG environment illustration, atmospheric moody lighting, rich details`;
+      const res = await api.generateSceneImage({
+        prompt: scenePrompt,
+        kind: 'location',
+        title,
+        width: 768,
+        height: 432,
+        seed: 0,
+        ...heroVisual,
+      });
+      if (res?.url) {
+        pushSceneImage({ src: res.url, type: 'location', title: res.title || title });
+        state.currentSceneImage = res.url;
+        persistVisualCheckpointAndRoom(res.url, title);
+      }
+    }
+    if (enemyPrompt && !meta.enemy_image) {
+      const enemyTitle = String(meta.enemy_name || 'Противник').trim();
+      const enemyRes = await api.generateSceneImage({
+        prompt: `${enemyPrompt}, dark fantasy character illustration, dramatic lighting, rich details`,
+        kind: 'enemy',
+        title: enemyTitle,
+        width: 512,
+        height: 512,
+        seed: 0,
+      });
+      if (enemyRes?.url) {
+        pushSceneImage({ src: enemyRes.url, type: 'enemy', title: enemyRes.title || enemyTitle });
+      }
+    }
+  } catch {
+    // Иллюстрация выполняется в фоне best-effort и не должна ломать ход
+  } finally {
+    sceneIllustrationInFlight = false;
+    setImageLoading(false);
+    updateSceneImageHost();
+  }
+}
+
 function applyMasterMeta(meta, activeHero, time) {
   if (!meta || typeof meta !== 'object') return;
 
@@ -205,9 +322,19 @@ function applyMasterMeta(meta, activeHero, time) {
   if (activeHero) {
     const maxHp = computeMaxHp(activeHero.classId, activeHero.stats);
     const prevHp = state.heroCurrentHp !== null ? state.heroCurrentHp : maxHp;
+    const parseIntLike = (val) => {
+      if (typeof val === 'number' && !Number.isNaN(val)) return Math.round(val);
+      if (typeof val === 'string') {
+        const m = val.match(/^\s*([+-]?\d+)/);
+        if (m) return Number(m[1]);
+      }
+      return NaN;
+    };
+    const parsedHp = parseIntLike(meta.hp);
+    const parsedDelta = parseIntLike(meta.hp_delta);
 
-    if (typeof meta.hp === 'number' && !Number.isNaN(meta.hp)) {
-      const nextHp = Math.max(0, Math.min(maxHp, Math.round(meta.hp)));
+    if (!Number.isNaN(parsedHp)) {
+      const nextHp = Math.max(0, Math.min(maxHp, parsedHp));
       state.heroCurrentHp = nextHp;
       if (nextHp !== prevHp) {
         const diff = nextHp - prevHp;
@@ -216,13 +343,12 @@ function applyMasterMeta(meta, activeHero, time) {
           time,
         });
       }
-    } else if (typeof meta.hp_delta === 'number' && !Number.isNaN(meta.hp_delta)) {
-      const delta = Math.round(meta.hp_delta);
-      const nextHp = Math.max(0, Math.min(maxHp, prevHp + delta));
+    } else if (!Number.isNaN(parsedDelta)) {
+      const nextHp = Math.max(0, Math.min(maxHp, prevHp + parsedDelta));
       state.heroCurrentHp = nextHp;
-      if (delta !== 0) {
+      if (parsedDelta !== 0) {
         state.journalEntries.unshift({
-          title: delta < 0 ? `Получен урон (${delta} HP)` : `Восстановлено здоровье (+${delta} HP)`,
+          title: parsedDelta < 0 ? `Получен урон (${parsedDelta} HP)` : `Восстановлено здоровье (+${parsedDelta} HP)`,
           time,
         });
       }
@@ -550,13 +676,23 @@ export async function sendAction(text, onUpdate) {
   const time = nowTime();
 
   state.chatMessages.push({ id: Date.now(), text: action, sender: senderName, timestamp: time });
+  (state.sceneHistory || []).forEach((entry) => {
+    if (entry && entry.streaming) delete entry.streaming;
+  });
   state.sceneHistory.push({ role: 'user', content: action, sender: senderName, time });
+
+  const prevLocation = state.currentSceneCaption || state.currentLocationName || '';
+  const hadSceneImage = Boolean(
+    state.currentSceneImage || (state.sceneImages && state.sceneImages.length > 0)
+  );
 
   state.isRolling = true;
   saveActiveSession();
   onUpdate();
 
   const journalSaves = [];
+  let streamEntry = null;
+  let deferredVisualTask = null;
   try {
     if (!state.currentCampaign?.id) {
       throw new Error('Активная кампания не найдена.');
@@ -565,7 +701,7 @@ export async function sendAction(text, onUpdate) {
     const campaignId = state.currentCampaign.id;
 
     // Сохраняем ход игрока в серверный журнал (дождёмся перед сохранением чекпоинта)
-    journalSaves.push(api.addJournalEntry(campaignId, 'user', action).catch(() => {}));
+    journalSaves.push(api.addJournalEntry(campaignId, 'user', action, senderName).catch(() => {}));
 
     // Отправляем в модель только скользящее окно последних реплик + структурированный context
     const historyMessages = state.sceneHistory
@@ -578,7 +714,6 @@ export async function sendAction(text, onUpdate) {
     const messagesForApi = introMsg ? [introMsg, ...historyMessages] : historyMessages;
     const structuredContext = buildStructuredContext(activeHero);
 
-    let streamEntry = null;
     const onStreamToken = (partialText) => {
       if (!streamEntry) {
         streamEntry = { role: 'assistant', content: partialText, streaming: true, time: nowTime() };
@@ -627,7 +762,15 @@ export async function sendAction(text, onUpdate) {
       sender: 'Мастер',
       timestamp: replyTime,
     });
+    deferredVisualTask = { response, prevLocation, hadSceneImage, activeHero };
   } catch (error) {
+    if (streamEntry) {
+      delete streamEntry.streaming;
+      if (!String(streamEntry.content || '').trim()) {
+        const idx = state.sceneHistory.indexOf(streamEntry);
+        if (idx >= 0) state.sceneHistory.splice(idx, 1);
+      }
+    }
     const errTime = nowTime();
     const readable = formatServerError(error);
     state.sceneHistory.push({ role: 'system', content: readable, time: errTime });
@@ -675,6 +818,9 @@ export async function sendAction(text, onUpdate) {
         .catch(() => {});
     }
     onUpdate();
+    if (deferredVisualTask) {
+      triggerTurnSceneVisuals(deferredVisualTask);
+    }
   }
 }
 
@@ -690,19 +836,54 @@ export function renderHeroInventoryMarkup(activeHero = getActiveHero()) {
     .join('');
 }
 
+function normalizeMasterHeadingLabel(rawHeading) {
+  const cleaned = String(rawHeading || '').trim();
+  if (/^(?:Часть\s+\S+\s*[:\-–]\s*Сцен[а-я]*|Часть\s*1)$/i.test(cleaned)) return 'Часть 1: Сцена';
+  if (/^(?:Часть\s+\S+\s*[:\-–]\s*(?:Варианты\s+действий|Действи[а-я]*)|Часть\s*2)$/i.test(cleaned)) {
+    return 'Часть 2: Действия';
+  }
+  if (/^Part\s+\S+\s*[:\-–]\s*Scene$/i.test(cleaned)) return 'Part 1: Scene';
+  if (/^Part\s+\S+\s*[:\-–]\s*(?:Action\s+Options|Actions)$/i.test(cleaned)) return 'Part 2: Actions';
+  return cleaned;
+}
+
+function formatMasterSceneMarkup(text) {
+  const cleaned = String(text || '')
+    .replace(/(?:^|\n)[ \t]*(?:#{1,4}[ \t]*|\*{0,2})(?:JSON|Метаданные|Metadata)\s*:?\*{0,2}[ \t]*(?=\n|$)/gi, '')
+    .replace(/(?:^|\n)[ \t]*\*{0,2}(?:ХП|HP|Здоровье)\s*:\s*(?:[+-]\d+|\d+\s*\/\s*\d+)[^\n]*\*{0,2}[ \t]*(?=\n|$)/gi, '')
+    .replace(/(?:^|\n)[ \t]*\*{0,2}(?:Теперь\s+у\s+тебя|У\s+тебя\s+остал[^\n]*|Остал[^\n]*(?:здоровья|хп|hp)|Тво[ёе]\s+здоровье|Текущ[^\n]*(?:хп|hp|здоровье))[^\n]*?\*{0,2}\d+\s*(?:\/|из)\s*\d+\*{0,2}[^\n]*?(?=\n|$)/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return escapeHtml(cleaned)
+    .replace(
+      /(?:^|\n)#{1,4}\s+([^\n]+)/g,
+      (_, heading) =>
+        `\n<span class="block font-display text-[11px] uppercase tracking-[0.18em] text-[#c88b3a] mt-3 mb-1">${normalizeMasterHeadingLabel(heading)}</span>`
+    )
+    .replace(/^\n/, '');
+}
+
 export function renderSceneHistoryMarkup() {
   const items = state.sceneHistory || [];
+  let lastStreamingIdx = -1;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    if (items[i]?.role === 'assistant' && items[i]?.streaming) {
+      lastStreamingIdx = i;
+      break;
+    }
+  }
   const entriesHtml =
     items.length === 0
       ? `<div class="text-center py-14 font-lore italic text-lg text-[#8b8579]">${t('sceneDescription')} — ${t('scenePromptHint')}</div>`
       : items
-          .map((scene) => {
+          .map((scene, idx) => {
             if (scene.role === 'assistant') {
-              const liveAttr = scene.streaming ? 'id="streamingMasterText"' : '';
+              const liveAttr = scene.streaming && idx === lastStreamingIdx ? 'id="streamingMasterText"' : '';
+              const bodyMarkup = scene.streaming ? escapeHtml(scene.content) : formatMasterSceneMarkup(scene.content);
               return `
                 <div class="mb-5 pl-4 border-l-2 border-[#c88b3a]/60">
                   <div class="font-display text-[10px] uppercase tracking-[0.2em] text-[#c88b3a] mb-1">${t('masterLabel')} ${scene.time ? `• ${escapeHtml(scene.time)}` : ''}</div>
-                  <p ${liveAttr} class="font-lore text-lg sm:text-xl text-[#efe7d6] leading-relaxed whitespace-pre-line">${escapeHtml(scene.content)}</p>
+                  <p ${liveAttr} class="font-lore text-lg sm:text-xl text-[#efe7d6] leading-relaxed whitespace-pre-line">${bodyMarkup}</p>
                   ${scene.image ? `<img src="${escapeHtml(scene.image)}" alt="Сцена" data-scene-inline-img="${escapeHtml(scene.image)}" class="mt-3 w-full max-h-72 object-cover border border-[#c88b3a]/30 cursor-pointer hover:border-[#c88b3a]/70 transition-colors" />` : ''}
                 </div>`;
             }
@@ -712,9 +893,10 @@ export function renderSceneHistoryMarkup() {
                   ${escapeHtml(scene.content)}
                 </div>`;
             }
+            const fallbackSender = (state.currentRoom?.players?.length || 0) > 1 ? t('companionWord') : t('you');
             return `
               <div class="mb-5 pl-4 border-l-2 border-[#9cb3a6]/50">
-                <div class="font-display text-[10px] uppercase tracking-[0.2em] text-[#9cb3a6] mb-1">${escapeHtml(scene.sender || t('you'))} ${scene.time ? `• ${escapeHtml(scene.time)}` : ''}</div>
+                <div class="font-display text-[10px] uppercase tracking-[0.2em] text-[#9cb3a6] mb-1">${escapeHtml(scene.sender || fallbackSender)} ${scene.time ? `• ${escapeHtml(scene.time)}` : ''}</div>
                 <p class="text-sm sm:text-base text-[#dcd4c3] leading-relaxed">${escapeHtml(scene.content)}</p>
               </div>`;
           })

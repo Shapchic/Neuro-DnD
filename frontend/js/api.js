@@ -1,7 +1,7 @@
 import { storage } from './state.js';
 
 const DEFAULT_TIMEOUT_MS = 15000;
-const MASTER_TIMEOUT_MS = 130000;
+const MASTER_TIMEOUT_MS = 180000;
 
 /**
  * @typedef {Object} MasterMeta
@@ -130,10 +130,10 @@ export const api = {
   updateCampaign: (campaignId, payload) =>
     api.fetchJSON(`/campaigns/${campaignId}`, { method: 'PATCH', body: payload }),
 
-  addJournalEntry: (campaignId, role, content) =>
+  addJournalEntry: (campaignId, role, content, sender = null) =>
     api.fetchJSON(`/campaigns/${campaignId}/journal`, {
       method: 'POST',
-      body: { message: { role, content } },
+      body: { message: sender ? { role, content, sender } : { role, content } },
     }),
 
   saveServerCheckpoint: (campaignId, payload = null) =>
@@ -194,7 +194,7 @@ export const api = {
   updateUserSettings: (theme, language) =>
     api.fetchJSON('/users/settings', { method: 'PUT', body: { theme, language } }),
 
-  getAiCompletion: async (campaignId, messages, context = null, onToken = null) => {
+  getAiCompletion: async (campaignId, messages, context = null, onToken = null, options = {}) => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       throw new Error('Нет подключения к сети.');
     }
@@ -208,7 +208,10 @@ export const api = {
 
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), MASTER_TIMEOUT_MS) : null;
-    const body = context ? { campaign_id: campaignId, messages, context } : { campaign_id: campaignId, messages };
+    const deferImages = options?.deferImages !== false;
+    const body = context
+      ? { campaign_id: campaignId, messages, context, defer_images: deferImages }
+      : { campaign_id: campaignId, messages, defer_images: deferImages };
 
     try {
       const response = await fetch(`${api.BASE_URL}/ai/complete`, {

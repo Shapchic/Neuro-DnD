@@ -270,7 +270,7 @@ export function renderSceneImageCard() {
           >
             <img src="${escapeHtml(enemy.src)}" alt="" class="w-9 h-9 object-cover pixel-art border border-[#b53838]/60" onerror="this.style.display='none'" />
             <div class="text-left">
-              <div class="text-[9px] font-display uppercase tracking-[0.14em] text-[#f29b9b]">Противник</div>
+              <div class="text-[9px] font-display uppercase tracking-[0.14em] text-[#f29b9b]">${t('enemyWord')}</div>
               <div class="text-xs font-display text-[#f3ead8] max-w-[120px] truncate">${escapeHtml(enemy.name)}</div>
             </div>
           </button>`

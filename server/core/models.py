@@ -30,13 +30,22 @@ class UserProfile(BaseModel):
 
 class UserSettings(BaseModel):
     theme: str = "dark"
-    language: str = "en"
+    language: str = "ru"
     # other settings can be added here
 
 class Message(BaseModel):
     role: Literal["user", "assistant", "system"] # 'user', 'assistant', or 'system'
     content: str = Field(..., min_length=1, max_length=32000)
+    sender: Optional[str] = Field(default=None, max_length=120)
     timestamp: datetime = Field(default_factory=_utc_now)
+
+    @field_validator("sender", mode="before")
+    @classmethod
+    def normalize_sender(cls, v: Any) -> Optional[str]:
+        if isinstance(v, str):
+            cleaned = v.strip()
+            return cleaned[:120] if cleaned else None
+        return None
 
     @field_validator("role", mode="before")
     @classmethod
@@ -352,6 +361,7 @@ class AICompleteRequest(BaseModel):
     campaign_id: str = Field(..., min_length=1, max_length=64)
     messages: List[Message] = Field(..., min_length=1, max_length=50)
     context: Optional[Dict[str, Any]] = None
+    defer_images: bool = False
 
 class AICompleteResponse(BaseModel):
     text: str

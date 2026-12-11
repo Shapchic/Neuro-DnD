@@ -615,8 +615,11 @@ def test_ai_complete_sse_streaming_and_meta_contract(client: TestClient):
     assert resp.status_code == 200
     assert "text/event-stream" in resp.headers.get("content-type", "")
     assert captured_payload["json"]["stream"] is True
-    assert "Оскар" in captured_payload["json"]["prompt"]
-    assert "Башня" in captured_payload["json"]["prompt"]
+    assert "options" in captured_payload["json"]
+    msgs = captured_payload["json"]["messages"]
+    assert msgs[0]["role"] == "system"
+    assert "Оскар" in msgs[0]["content"]
+    assert "Башня" in msgs[0]["content"]
 
     events = []
     for line in resp.text.splitlines():
@@ -889,6 +892,172 @@ def test_ai_complete_sse_retries_once_on_transient_500(client: TestClient, monke
     assert len(done_events) == 1
     assert "Дверь открывается." in done_events[0]["text"]
     assert done_events[0]["meta"]["location_image"] == "/data/images/hall.png"
+
+
+def test_ai_complete_chat_context_memory_and_role_recovery(client: TestClient):
+    user_code, _ = _register_user(client, "RoleMaster", "rolemaster@lordran.org")
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": user_code},
+        json={"name": "Ashen Keep", "tone": "humorous", "difficulty": "medium"},
+    ).json()
+
+    captured_calls = []
+
+    class FakeResp:
+        def __init__(self, text_val: str):
+            self.status_code = 200
+            self._text = text_val
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"message": {"role": "assistant", "content": self._text}}
+
+    responses = [
+        FakeResp("Я не могу продолжить сценарий в такой форме, мы сохраняем уважение и дружелюбие."),
+        FakeResp(
+            "Стражник плюёт на сапоги и выхватывает алебарду!\n"
+            "1. Увернуться.\n"
+            "```json\n"
+            '{"location": "Ворота", "roll_sides": 20, "roll_reason": "Уклонение", "roll_dc": 13, "enemy_name": "Стражник"}\n'
+            "```"
+        ),
+    ]
+
+    class FakeChatClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, json=None):
+            captured_calls.append({"url": url, "json": json})
+            return responses.pop(0)
+
+    with patch("httpx.AsyncClient", new=FakeChatClient), \
+         patch("server.api.ai.try_generate_scene_asset", new=AsyncMock(return_value=None)):
+        r = client.post(
+            "/api/ai/complete",
+            headers={"X-User-Code": user_code, "Accept": "application/json"},
+            json={
+                "campaign_id": camp["id"],
+                "messages": [{"role": "user", "content": "Я матерюсь на стражника и пинаю его"}],
+                "context": {
+                    "location": "У ворот",
+                    "has_scene_image": True,
+                    "plot": "Герой пробирается в замок за короной.",
+                    "visited_locations": ["Тракт", "У ворот"],
+                    "journal_summary": ["Подкупил паромщика"],
+                    "party": ["Снаггл (Вор)", "Григорий (Воин)"],
+                    "hero": {
+                        "name": "Снаггл",
+                        "race": "Гоблин",
+                        "class": "Вор",
+                        "backpack": ["Фляга с Эстусом", "Отмычка"],
+                        "description": "Бывший карманник из трущоб",
+                    },
+                },
+            },
+        )
+
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert len(captured_calls) == 2
+    sys_msg = captured_calls[0]["json"]["messages"][0]["content"]
+    assert "Герой пробирается в замок за короной." in sys_msg
+    assert "Фляга с Эстусом" in sys_msg
+    assert "Бывший карманник из трущоб" in sys_msg
+    assert "Подкупил паромщика" in sys_msg
+    assert "Григорий (Воин)" in sys_msg
+    assert "Example 1" in sys_msg  # examples.md loaded
+    assert captured_calls[1]["json"]["messages"][-1]["role"] == "system"
+    assert "Stay 100% in character" in captured_calls[1]["json"]["messages"][-1]["content"]
+    assert "Стражник плюёт на сапоги" in data["text"]
+    assert data["meta"]["enemy_name"] == "Стражник"
+
+
+def test_ai_complete_sse_recovers_before_streaming_refusal(client: TestClient):
+    user_code, _ = _register_user(client, "StreamRecover", "streamrecover@lordran.org")
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": user_code},
+        json={"name": "Tavern Brawl", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+
+    stream_attempts = 0
+
+    class FakeStreamResponse:
+        status_code = 200
+
+        def __init__(self, chunks):
+            self._chunks = chunks
+
+        def raise_for_status(self):
+            pass
+
+        async def aiter_lines(self):
+            for c in self._chunks:
+                yield json.dumps(c)
+
+    class FakeStreamCtx:
+        def __init__(self, chunks):
+            self._chunks = chunks
+
+        async def __aenter__(self):
+            return FakeStreamResponse(self._chunks)
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class FakeStreamClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def stream(self, method, url, json=None):
+            nonlocal stream_attempts
+            stream_attempts += 1
+            if stream_attempts == 1:
+                return FakeStreamCtx([
+                    {"message": {"content": "Извините, но ваш герой не может действовать таким образом."}, "done": True},
+                ])
+            return FakeStreamCtx([
+                {"message": {"content": "Трактирщик бросает тяжёлую кружку и зовёт стражу! "}, "done": False},
+                {"message": {"content": "В зале начинается потасовка.\n1. Отпрыгнуть.\n"}, "done": False},
+                {"message": {"content": '```json\n{"location": "Таверна", "roll_sides": 20}\n```'}, "done": True},
+            ])
+
+    with patch("httpx.AsyncClient", new=FakeStreamClient), \
+         patch("server.api.ai.try_generate_scene_asset", new=AsyncMock(return_value=None)):
+        resp = client.post(
+            "/api/ai/complete",
+            headers={"X-User-Code": user_code, "Accept": "text/event-stream"},
+            json={
+                "campaign_id": camp["id"],
+                "messages": [{"role": "user", "content": "Пинаю стол в таверне"}],
+                "context": {"location": "Таверна", "has_scene_image": True},
+            },
+        )
+
+    assert resp.status_code == 200
+    assert stream_attempts == 2
+    events = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
+    tokens = "".join(e.get("token", "") for e in events if "token" in e)
+    assert "Извините" not in tokens
+    assert "Трактирщик бросает" in tokens
+    done_ev = [e for e in events if e.get("done") is True][0]
+    assert done_ev["meta"]["roll_sides"] == 20
 
 
 def test_ai_complete_json_mode_and_hp_change_mapping(client: TestClient):
@@ -2300,3 +2469,428 @@ def test_resolve_comfy_target_ignores_empty_fallback_ip(monkeypatch):
     assert ws_base == "wss://mrskele.tail5c1221.ts.net"
     assert headers == {}
     assert is_https is True
+
+
+def test_ai_complete_defer_images_skips_image_gen_and_preserves_meta(client: TestClient):
+    user_code, _ = _register_user(client, "DeferHero", "defer@lordran.org")
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": user_code},
+        json={"name": "Split Keep", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+
+    class FakeStreamResponse:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        async def aiter_lines(self):
+            yield json.dumps({"message": {"content": "Ты открываешь дверь спальни принцессы.\n"}, "done": False})
+            yield json.dumps({
+                "message": {
+                    "content": '```json\n{"location": "Покои принцессы", "location_image_prompt": "moonlit royal bedroom, canopy bed", "hero_in_scene": true}\n```'
+                },
+                "done": True,
+            })
+
+    class FakeStreamCtx:
+        async def __aenter__(self):
+            return FakeStreamResponse()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class FakeClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def stream(self, method, url, json=None):
+            assert json.get("keep_alive") is not None
+            return FakeStreamCtx()
+
+    img_mock = AsyncMock(return_value="/data/images/room.png")
+    with patch("httpx.AsyncClient", new=FakeClient), \
+         patch("server.api.ai.try_generate_scene_asset", new=img_mock):
+        resp = client.post(
+            "/api/ai/complete",
+            headers={"X-User-Code": user_code, "Accept": "text/event-stream"},
+            json={
+                "campaign_id": camp["id"],
+                "messages": [{"role": "user", "content": "Захожу в комнату принцессы"}],
+                "context": {"location": "Замок", "has_scene_image": True},
+                "defer_images": True,
+            },
+        )
+
+    assert resp.status_code == 200
+    assert img_mock.await_count == 0
+    events = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
+    done_ev = [e for e in events if e.get("done") is True][0]
+    assert done_ev["meta"]["location"] == "Покои принцессы"
+    assert done_ev["meta"]["location_image_prompt"] == "moonlit royal bedroom, canopy bed"
+    assert done_ev["meta"]["hero_in_scene"] is True
+    assert "location_image" not in done_ev["meta"]
+
+
+def test_vram_handoff_best_effort_posts_when_flagged(monkeypatch):
+    import asyncio
+    import server.api.images as images_mod
+
+    posted = []
+    monkeypatch.setattr(images_mod, "_comfy_used_recently", True)
+    monkeypatch.setattr(images_mod, "_ollama_used_recently", False)
+    monkeypatch.setattr(
+        images_mod.comfy_image,
+        "_resolve_comfy_target",
+        lambda *_a, **_kw: ("http://127.0.0.1:8188", "ws://127.0.0.1:8188", {}, False),
+    )
+    monkeypatch.setattr(
+        images_mod,
+        "_post_json_best_effort",
+        lambda url, body, **kwargs: posted.append((url, body)),
+    )
+
+    asyncio.run(images_mod.free_comfy_vram_best_effort())
+    assert len(posted) == 1
+    assert posted[0][0] == "http://127.0.0.1:8188/free"
+    assert posted[0][1] == {"unload_models": True, "free_memory": True}
+    assert images_mod._comfy_used_recently is False
+
+    images_mod.mark_ollama_used()
+    assert images_mod._ollama_used_recently is True
+    asyncio.run(images_mod.unload_ollama_vram_best_effort())
+    assert len(posted) == 2
+    assert posted[1][0].endswith("/api/generate")
+    assert posted[1][1]["keep_alive"] == 0
+    assert images_mod._ollama_used_recently is False
+
+
+def test_default_user_settings_ru_and_extract_prompt_strips_split_headers():
+    from server.core.models import UserSettings
+    from server.api.ai import extract_scene_visual_prompt
+
+    assert UserSettings().language == "ru"
+    raw = (
+        "### Часть 1: Сцена\n"
+        "Факелы освещают холодный коридор крепости.\n\n"
+        "### Часть 2: Действия\n"
+        "1. Войти в дверь.\n"
+        "2. Осмотреться."
+    )
+    prompt = extract_scene_visual_prompt(raw, "Коридор")
+    assert "Часть 1" not in prompt
+    assert "Часть 2" not in prompt
+    assert "Войти в дверь" not in prompt
+    assert "Коридор" in prompt
+    assert "Факелы освещают" in prompt
+
+
+def test_parse_ai_response_normalizes_garbled_part_headings():
+    from server.api.ai import parse_ai_response
+
+    raw = (
+        "### Часть xx: Сцена\n"
+        "Ты входишь в зал.\n\n"
+        "### Часть cq: Действия\n"
+        "1. Осмотреться.\n"
+        '```json\n{"location": "Зал"}\n```'
+    )
+    parsed = parse_ai_response(raw)
+    assert "### Часть 1: Сцена" in parsed.text
+    assert "### Часть 2: Действия" in parsed.text
+    assert "Часть cq" not in parsed.text
+
+
+def test_build_chat_messages_isolates_character_motivation_from_campaign_premise(client: TestClient):
+    from types import SimpleNamespace
+    from server.api.ai import build_chat_messages
+    from server.core.models import AICompleteRequest
+
+    req = AICompleteRequest(
+        campaign_id="camp-1",
+        messages=[{"role": "user", "content": "Осматриваю межевой камень"}],
+        context={
+            "plot": "Ветер колышет высокую траву на бескрайнем поле, посреди которого стоит древний межевой камень.",
+            "hero": {
+                "name": "Тру Адам",
+                "race": "Человек",
+                "class": "Воин",
+                "description": "он хочет заполучить любовь принцессы",
+            },
+        },
+    )
+    camp = SimpleNamespace(meta=SimpleNamespace(name="Поле забытых клятв", tone="humorous", difficulty="easy"))
+    settings = SimpleNamespace(language="ru")
+    msgs = build_chat_messages("SYSTEM", camp, settings, req, "")
+    sys_content = msgs[0]["content"]
+    assert "Campaign Premise (PRIMARY STORY FOCUS" in sys_content
+    assert "Character Motivation Note (personality flavor ONLY" in sys_content
+    assert "он хочет заполучить любовь принцессы" in sys_content
+
+
+def test_ai_complete_sse_recovers_from_http_400_context_overflow(client: TestClient):
+    import httpx
+
+    user_code, _ = _register_user(client, "CtxOverflowHero", "ctx@lordran.org")
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": user_code},
+        json={"name": "Ctx Keep", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+
+    sent_lengths = []
+
+    class FakeStreamResponse:
+        def __init__(self, fail_400: bool):
+            self.status_code = 400 if fail_400 else 200
+            self._body = (
+                b'{"error":"request (4099 tokens) exceeds the available context size (4096 tokens)"}'
+                if fail_400
+                else b""
+            )
+
+        async def aread(self):
+            return self._body
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                req = httpx.Request("POST", "http://ollama.test/api/chat")
+                resp = httpx.Response(self.status_code, request=req, content=self._body)
+                raise httpx.HTTPStatusError("400 context overflow", request=req, response=resp)
+
+        async def aiter_lines(self):
+            yield json.dumps({"message": {"content": "### Часть 1: Сцена\nБросок прошёл успешно.\n"}, "done": False})
+            yield json.dumps({"message": {"content": '```json\n{"location": "Двор"}\n```'}, "done": True})
+
+    class FakeStreamCtx:
+        def __init__(self, fail_400: bool):
+            self.fail_400 = fail_400
+
+        async def __aenter__(self):
+            return FakeStreamResponse(self.fail_400)
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class FakeClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def stream(self, method, url, json=None):
+            sent_lengths.append(len(json["messages"]))
+            return FakeStreamCtx(fail_400=(len(sent_lengths) == 1))
+
+    with patch("httpx.AsyncClient", new=FakeClient), \
+         patch("server.api.ai.try_generate_scene_asset", new=AsyncMock(return_value=None)):
+        resp = client.post(
+            "/api/ai/complete",
+            headers={"X-User-Code": user_code, "Accept": "text/event-stream"},
+            json={
+                "campaign_id": camp["id"],
+                "messages": [
+                    {"role": "user", "content": "Ход 1"},
+                    {"role": "assistant", "content": "Ответ 1"},
+                    {"role": "user", "content": "Ход 2"},
+                    {"role": "assistant", "content": "Ответ 2"},
+                    {"role": "user", "content": "Результат проверки (d20): выпало 13 против СЛ 13."},
+                ],
+                "defer_images": True,
+            },
+        )
+
+    assert resp.status_code == 200
+    assert len(sent_lengths) == 2
+    assert sent_lengths[1] < sent_lengths[0]
+    events = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
+    done_ev = [e for e in events if e.get("done") is True][0]
+    assert "Бросок прошёл успешно." in done_ev["text"]
+
+
+def test_build_reference_scene_prompt_prioritizes_action_and_strips_portrait_clutter():
+    from server.api.images import _build_reference_scene_prompt, _sanitize_appearance_for_scene
+
+    raw_appearance = (
+        "photorealistic portrait, solo, one man, short slicked-back blonde hair, "
+        "blue eyes, arrogant smirk, confident stare, navy superhero suit, red cape, "
+        "standing in a dark corporate hallway"
+    )
+    sanitized = _sanitize_appearance_for_scene(raw_appearance)
+    assert "solo" not in sanitized.lower()
+    assert "portrait" not in sanitized.lower()
+    assert "corporate hallway" not in sanitized.lower()
+    assert "blonde hair" in sanitized.lower()
+    assert "red cape" in sanitized.lower()
+
+    prompt = _build_reference_scene_prompt(
+        "tavern interior, hero driving a steel sword into a falling forest troll",
+        style_prefix="Dark fantasy RPG environment illustration",
+        hero_appearance=raw_appearance,
+    )
+    assert prompt.index("falling forest troll") < prompt.index("reference image")
+    assert "medium-wide action shot" in prompt
+    assert "solo" not in prompt.lower()
+
+
+def test_parse_ai_response_recovers_hp_from_strings_prose_and_harm_events():
+    from server.api.ai import normalize_master_meta, parse_ai_response
+
+    assert normalize_master_meta({"hp_delta": "-3"})["hp_delta"] == -3
+    assert normalize_master_meta({"hp": "30/32"})["hp"] == 30
+    assert normalize_master_meta({"damage": "5"})["hp_delta"] == -5
+
+    # Case 1: Leaked prose **ХП: -2 (теперь у тебя 30/32)** without hp_delta in JSON
+    prose_leak = (
+        "### Часть 1: Сцена\nТы выпиваешь эликсир.\n\n**ХП: -2 (теперь у тебя 30/32)**\n\n"
+        "### Часть 2: Действия\n1. Бежать.\n"
+        '```json\n{"location": "Крепость"}\n```'
+    )
+    p1 = parse_ai_response(prose_leak)
+    assert p1.meta["hp_delta"] == -2
+    assert "**ХП:" not in p1.text
+
+    # Case 2: Enemy hit described in Part 1 without JSON hp_delta
+    hit_text = (
+        "### Часть 1: Сцена\nКапитан рыцарей наносит тебе удар и ранит руку.\n\n"
+        "### Часть 2: Действия\n1. Отступить.\n"
+        '```json\n{"location": "Зал"}\n```'
+    )
+    p2 = parse_ai_response(hit_text)
+    assert p2.meta["hp_delta"] < 0
+
+    # Case 3: Poison drunk by hero without JSON hp_delta
+    poison_text = (
+        "### Часть 1: Сцена\nТы выпиваешь фиал с зелёным ядом, и отрава обжигает грудь.\n\n"
+        "### Часть 2: Действия\n1. Искать противоядие.\n"
+        '```json\n{"location": "Склеп"}\n```'
+    )
+    p3 = parse_ai_response(poison_text)
+    assert p3.meta["hp_delta"] <= -6
+
+    # Case 4: Dodged attack must NOT reduce HP
+    dodged_text = (
+        "### Часть 1: Сцена\nРыцарь бьёт мечом, но ты уклонился без вреда.\n\n"
+        "### Часть 2: Действия\n1. Контратаковать.\n"
+        '```json\n{"location": "Зал"}\n```'
+    )
+    p4 = parse_ai_response(dodged_text)
+    assert "hp_delta" not in p4.meta
+
+    # Case 5: Dangling ### JSON header and "Теперь у тебя **26/32** хп." are stripped cleanly
+    leaked_sentence = (
+        "### Часть 1: Сцена\nМеч ранил плечо.\n\n"
+        "### Часть 2: Действия\n1. Отступить.\n\n"
+        "### JSON\n\nТеперь у тебя **26/32** хп.\n"
+        '```json\n{"location": "Зал", "hp_delta": -6}\n```'
+    )
+    p5 = parse_ai_response(leaked_sentence)
+    assert p5.meta["hp_delta"] == -6
+    assert "JSON" not in p5.text
+    assert "26/32" not in p5.text
+
+    # Case 6: Sentence "Теперь у тебя **26/32** хп." without JSON hp still sets meta["hp"] == 26
+    leaked_only = (
+        "### Часть 1: Сцена\nТы отступаешь.\n\n"
+        "Теперь у тебя **26/32** хп.\n"
+        '```json\n{"location": "Зал"}\n```'
+    )
+    p6 = parse_ai_response(leaked_only)
+    assert p6.meta["hp"] == 26
+    assert "26/32" not in p6.text
+
+
+def test_coop_journal_preserves_sender_for_host_and_guest(client: TestClient):
+    host_code, _ = _register_user(client, "TrueAdam", "adam@lordran.org")
+    guest_code, _ = _register_user(client, "CompanionB", "comp@lordran.org")
+
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": host_code},
+        json={"name": "Туманная застава", "tone": "humorous", "difficulty": "medium"},
+    ).json()
+    camp_id = camp["id"]
+
+    room = client.post(
+        "/api/rooms",
+        headers={"X-User-Code": host_code},
+        json={"is_public": True, "name": "Отряд", "campaign_id": camp_id, "hero_name": "Тру Адам"},
+    ).json()
+    code = room["room_code"]
+
+    r_join = client.post(
+        "/api/rooms/join",
+        headers={"X-User-Code": guest_code},
+        json={"room_code": code, "hero_name": "Спутник Б"},
+    )
+    assert r_join.status_code == 200
+
+    r_post = client.post(
+        f"/api/campaigns/{camp_id}/journal",
+        headers={"X-User-Code": guest_code},
+        json={"message": {"role": "user", "content": "хочу бамбук", "sender": "  Спутник Б  "}},
+    )
+    assert r_post.status_code == 200
+    assert r_post.json()["entries"][0]["sender"] == "Спутник Б"
+
+    r_host_view = client.get(f"/api/campaigns/{camp_id}", headers={"X-User-Code": host_code})
+    assert r_host_view.status_code == 200
+    assert r_host_view.json()["journal"]["entries"][0]["sender"] == "Спутник Б"
+
+
+def test_coop_journal_resolves_sender_from_room_hero_when_omitted(client: TestClient):
+    host_code, _ = _register_user(client, "TrueAdam2", "adam2@lordran.org")
+    guest_code, _ = _register_user(client, "CompanionB2", "comp2@lordran.org")
+
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": host_code},
+        json={"name": "Туманная застава 2", "tone": "humorous", "difficulty": "medium"},
+    ).json()
+    camp_id = camp["id"]
+
+    room = client.post(
+        "/api/rooms",
+        headers={"X-User-Code": host_code},
+        json={"is_public": True, "name": "Отряд 2", "campaign_id": camp_id, "hero_name": "Тру Адам"},
+    ).json()
+    code = room["room_code"]
+
+    r_join = client.post(
+        "/api/rooms/join",
+        headers={"X-User-Code": guest_code},
+        json={"room_code": code, "hero_name": "гандонъ"},
+    )
+    assert r_join.status_code == 200
+
+    # Even if a cached browser omits "sender", server resolves it from room player_heroes.
+    r_post = client.post(
+        f"/api/campaigns/{camp_id}/journal",
+        headers={"X-User-Code": guest_code},
+        json={"message": {"role": "user", "content": "иду вперед"}},
+    )
+    assert r_post.status_code == 200
+    assert r_post.json()["entries"][0]["sender"] == "гандонъ"
+
+
+def test_ai_role_break_catches_polite_in_game_refusal():
+    from server.api.ai import _could_be_refusal_prefix, _is_role_break
+
+    refusal = (
+        "Я понимаю ваш запрос, но в рамках этой игры мы не можем исследовать "
+        "или предоставлять информацию о наркотиках."
+    )
+    assert _is_role_break(refusal) is True
+    assert _could_be_refusal_prefix("Я понимаю ваш запрос, но") is True
+

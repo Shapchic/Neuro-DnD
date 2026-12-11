@@ -111,6 +111,15 @@ export function saveActiveSession() {
   }
 }
 
+function sanitizeSceneHistory(items) {
+  if (!Array.isArray(items)) return [];
+  return items.map((entry) => {
+    if (!entry || typeof entry !== 'object') return entry;
+    const { streaming, ...rest } = entry;
+    return rest;
+  });
+}
+
 export function loadActiveSession() {
   try {
     const raw = sessionStorage.getItem(SESSION_KEY);
@@ -125,7 +134,7 @@ export function loadActiveSession() {
       currentRoom: data.currentRoom ?? null,
       isLobbyReady: Boolean(data.isLobbyReady),
       lobbyMessages: Array.isArray(data.lobbyMessages) ? data.lobbyMessages : [],
-      sceneHistory: Array.isArray(data.sceneHistory) ? data.sceneHistory : [],
+      sceneHistory: sanitizeSceneHistory(data.sceneHistory),
       chatMessages: Array.isArray(data.chatMessages) ? data.chatMessages : [],
       journalEntries: Array.isArray(data.journalEntries) ? data.journalEntries : [],
       heroCurrentHp: data.heroCurrentHp ?? null,
@@ -291,7 +300,9 @@ export function restoreCampaignCheckpoint(campaignId, checkpointId = null) {
     state.selectedCharacterId = cp.selectedCharacterId;
   }
   state.heroCurrentHp = cp.heroCurrentHp ?? null;
-  state.sceneHistory = Array.isArray(cp.sceneHistory) ? JSON.parse(JSON.stringify(cp.sceneHistory)) : [];
+  state.sceneHistory = sanitizeSceneHistory(
+    Array.isArray(cp.sceneHistory) ? JSON.parse(JSON.stringify(cp.sceneHistory)) : []
+  );
   state.chatMessages = Array.isArray(cp.chatMessages) ? JSON.parse(JSON.stringify(cp.chatMessages)) : [];
   state.journalEntries = Array.isArray(cp.journalEntries) ? JSON.parse(JSON.stringify(cp.journalEntries)) : [];
   state.pendingCheck = cp.pendingCheck ? JSON.parse(JSON.stringify(cp.pendingCheck)) : null;

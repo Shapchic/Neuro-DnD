@@ -101,6 +101,9 @@ export function gamePage() {
             <button type="button" id="gameBonfireSound" class="btn-iron !py-2 !px-2.5" title="${state.ambienceEnabled ? t('bonfireOn') : t('bonfireOff')}">
               ${gameIcon(state.ambienceEnabled ? 'soundOn' : 'soundOff')}
             </button>
+            <button type="button" id="toggleLangBtn" class="btn-iron !py-2 !px-2.5 !text-[11px] font-mono" title="${t('languageSettings')}">
+              ${state.language === 'en' ? 'EN' : 'RU'}
+            </button>
             <button type="button" id="openSettings" class="btn-iron !py-2 !px-2.5" title="${t('settings')}">
               ${gameIcon('gear')}
             </button>
@@ -110,7 +113,7 @@ export function gamePage() {
             ${
               isRoomHost
                 ? `<button type="button" id="saveCheckpointBtn" class="btn-ember !py-2 !px-2.5 sm:!px-3.5 !text-[10px] sm:!text-[11px]">
-              <span class="sm:hidden">+ CP</span>
+              <span class="sm:hidden">${state.language === 'en' ? '+ CP' : '+ Точка'}</span>
               <span class="hidden sm:inline">${t('saveCheckpoint')}</span>
             </button>`
                 : ''

@@ -496,7 +496,7 @@ export function lobbyPage() {
                 <div class="flex items-center gap-2">
                   <span class="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[#9cb3a6]">
                     <span class="w-1.5 h-1.5 rounded-full bg-[#7dd387] animate-pulse"></span>
-                    Live
+                    ${state.language === 'en' ? 'Live' : 'В сети'}
                   </span>
                   <button type="button" id="refreshLobbyBtn" class="text-[11px] text-[#9c9484] hover:text-[#ffcf7a] px-1" title="Обновить состав отряда">&#x21bb;</button>
                 </div>
@@ -543,7 +543,7 @@ export function lobbyPage() {
                   ${
                     activeHero
                       ? `<div class="p-3.5 bg-[#0e1014]/90 border border-[#c88b3a]/20">
-                          <div class="text-[10px] font-display uppercase tracking-[0.18em] text-[#c88b3a] mb-1">Твой герой</div>
+                          <div class="text-[10px] font-display uppercase tracking-[0.18em] text-[#c88b3a] mb-1">${t('yourHeroLabel')}</div>
                           <div class="font-display text-sm text-[#f3ead8]">${escapeHtml(activeHero.name)}</div>
                           <div class="text-xs text-[#9cb3a6]">${escapeHtml(getClassName(activeHero.classId))} &bull; HP ${computeMaxHp(activeHero.classId, activeHero.stats)}</div>
                         </div>`

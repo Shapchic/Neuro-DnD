@@ -286,34 +286,31 @@ async function hydrateCampaignFromServer(campaignId, replaceHistory = false) {
   const mapped = entries.map((m) => ({
     role: m.role,
     content: m.content,
+    sender: m.sender || null,
     time: m.timestamp
       ? new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       : '',
   }));
 
+  const prevNonSystem = (state.sceneHistory || []).filter((h) => h.role !== 'system');
+  const mergeWithPrev = () =>
+    mapped.map((item, idx) => {
+      const prev = prevNonSystem[idx];
+      const sameEntry = prev && prev.role === item.role && prev.content === item.content;
+      return {
+        ...item,
+        sender: item.sender || (sameEntry ? prev.sender || null : null),
+        image: sameEntry ? prev.image || null : null,
+      };
+    });
+
   if (replaceHistory) {
-    const prevByIdx = new Map();
-    (state.sceneHistory || []).forEach((item, idx) => {
-      if (item?.image) prevByIdx.set(idx, item);
-    });
-    state.sceneHistory = mapped.map((item, idx) => {
-      const prev = prevByIdx.get(idx);
-      const keepImg = prev && prev.role === item.role && prev.content === item.content ? prev.image : null;
-      return keepImg ? { ...item, image: keepImg } : item;
-    });
+    state.sceneHistory = mergeWithPrev();
     return details;
   }
 
-  const localNonSystem = (state.sceneHistory || []).filter((h) => h.role !== 'system');
-  if (mapped.length > localNonSystem.length) {
-    const imgByIdx = new Map();
-    (state.sceneHistory || []).forEach((item, idx) => {
-      if (item?.image) imgByIdx.set(idx, item.image);
-    });
-    state.sceneHistory = mapped.map((item, idx) => ({
-      ...item,
-      image: imgByIdx.get(idx) || null,
-    }));
+  if (mapped.length > prevNonSystem.length) {
+    state.sceneHistory = mergeWithPrev();
   }
   return details;
 }
@@ -598,7 +595,7 @@ async function handleStartCampaign(form) {
 
   try {
     const newCampaign = await api.createCampaign(title, tone, difficulty);
-    state.currentCampaign = newCampaign;
+    state.currentCampaign = { ...newCampaign, plot };
     state.campaigns = await api.getCampaigns().catch(() => state.campaigns);
 
     const newRoom = await api.createRoom(isPublic, newCampaign.name, getActiveHeroRoomMeta(), newCampaign.id);
@@ -1005,6 +1002,7 @@ async function handleSelectCampaign(campaignId, checkpointId = null) {
         state.sceneHistory = entries.map((m) => ({
           role: m.role,
           content: m.content,
+          sender: m.sender || null,
           time: m.timestamp
             ? new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
             : '',
@@ -1066,6 +1064,14 @@ function bindEvents() {
   on('toProfile', 'click', () => go('profile'));
   on('toTutorial', 'click', () => go('tutorial'));
   on('toSettings', 'click', () => go('settings'));
+  on('toggleLangBtn', 'click', () => {
+    state.language = state.language === 'en' ? 'ru' : 'en';
+    saveLanguagePreference();
+    if (state.user) {
+      api.updateUserSettings(state.theme, state.language).catch(() => {});
+    }
+    render();
+  });
   on('doLogout', 'click', handleLogout);
   on('back', 'click', () => {
     if (state.currentPage === 'lobby' && state.currentRoom?.room_code) {

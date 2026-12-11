@@ -1,5 +1,10 @@
 import asyncio
+import json
+import re
+import ssl
 import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,6 +24,80 @@ from server.utils.logger import get_logger
 logger = get_logger("api.images")
 
 router = APIRouter(prefix="/images", tags=["Images"])
+
+_comfy_used_recently = False
+_ollama_used_recently = False
+
+
+def mark_ollama_used() -> None:
+    """Records that Ollama recently loaded weights into shared VRAM."""
+    global _ollama_used_recently
+    _ollama_used_recently = True
+
+
+def _post_json_best_effort(
+    url: str,
+    body: dict,
+    headers: Optional[dict[str, str]] = None,
+    ignore_tls: bool = False,
+    timeout: float = 1.5,
+) -> None:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", **(headers or {})},
+        method="POST",
+    )
+    ctx = ssl._create_unverified_context() if ignore_tls else None
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        resp.read()
+
+
+async def free_comfy_vram_best_effort() -> None:
+    """Asks ComfyUI to release cached image models before Ollama uses VRAM."""
+    global _comfy_used_recently
+    if not _comfy_used_recently:
+        return
+    _comfy_used_recently = False
+
+    def _free():
+        http_base, _, extra_headers, is_https = comfy_image._resolve_comfy_target(
+            config.COMFYUI_API_URL or config.COMFYUI_SERVER_ADDRESS
+        )
+        _post_json_best_effort(
+            f"{http_base}/free",
+            {"unload_models": True, "free_memory": True},
+            headers=extra_headers,
+            ignore_tls=is_https,
+        )
+
+    try:
+        await asyncio.to_thread(_free)
+    except Exception as exc:
+        logger.debug("ComfyUI VRAM free skipped: %s", exc)
+
+
+async def unload_ollama_vram_best_effort() -> None:
+    """Asks Ollama to unload active text model weights before ComfyUI uses VRAM."""
+    global _ollama_used_recently
+    if not _ollama_used_recently:
+        return
+    _ollama_used_recently = False
+
+    def _unload():
+        parsed = urllib.parse.urlsplit(config.QWEN_CHAT_API_URL)
+        if not parsed.scheme or not parsed.netloc:
+            return
+        unload_url = f"{parsed.scheme}://{parsed.netloc}/api/generate"
+        _post_json_best_effort(
+            unload_url,
+            {"model": config.QWEN_TEXT_MODEL, "keep_alive": 0},
+        )
+
+    try:
+        await asyncio.to_thread(_unload)
+    except Exception as exc:
+        logger.debug("Ollama VRAM unload skipped: %s", exc)
 
 RACE_PROMPTS = {
     "human": "human adventurer from Astora, weathered medieval noble",
@@ -89,16 +168,46 @@ async def resolve_local_image_path_async(image_url: Optional[str]) -> Optional[P
     return await asyncio.to_thread(resolve_local_image_path, image_url)
 
 
+_PORTRAIT_CLUTTER_RE = re.compile(
+    r"\b(?:"
+    r"photorealistic\s+portrait|portrait|headshot|mugshot|close-?up|solo|"
+    r"one\s+(?:man|woman|boy|girl)|1(?:boy|girl)|"
+    r"looking\s+at\s+camera|facing\s+(?:toward\s+)?camera|"
+    r"confident\s+stare|arrogant\s+smirk|narcissistic\s+expression|"
+    r"standing\s+in\s+[^,.\n]+|cinematic\s+movie\s+still|film\s+grain|rim\s+light|"
+    r"harsh\s+overhead\s+lighting|ultra-realistic\s+skin\s+texture|8k|sharp\s+focus"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_appearance_for_scene(hero_appearance: Optional[str]) -> str:
+    """Keeps physical traits & outfit while removing portrait/solo/camera framing terms."""
+    raw = (hero_appearance or "").strip()
+    if not raw:
+        return ""
+    cleaned = _PORTRAIT_CLUTTER_RE.sub("", raw)
+    cleaned = re.sub(r"[\r\n]+", ", ", cleaned)
+    cleaned = re.sub(r"\s*,\s*(?:,\s*)+", ", ", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,.;:")
+    return cleaned[:130].rstrip(" ,.;:")
+
+
 def _build_reference_scene_prompt(
     scene_desc: str,
     style_prefix: str = "",
     hero_appearance: Optional[str] = None,
 ) -> str:
-    appearance_clean = (hero_appearance or "").strip()
-    appearance_hint = f", keeping these details: {appearance_clean[:220]}" if appearance_clean else ""
+    scene_clean = (scene_desc or "").strip().rstrip(".,;")
+    appearance_clean = _sanitize_appearance_for_scene(hero_appearance)
+    appearance_hint = f" ({appearance_clean})" if appearance_clean else ""
     parts = [
-        f"Place the exact same character from the reference image (preserving their exact face, hair, body, clothing and items{appearance_hint}) in this scene: {scene_desc}",
-        "three-quarter or medium shot facing toward camera",
+        f"Wide cinematic dark fantasy RPG scene showing: {scene_clean}",
+        (
+            "featuring the exact hero from the reference image"
+            f"{appearance_hint} actively participating in the scene, keeping their face, hair, and outfit"
+        ),
+        "other characters, creatures, and full environment clearly visible in frame, medium-wide action shot",
     ]
     if style_prefix:
         parts.append(style_prefix)
@@ -209,6 +318,9 @@ async def generate_cached_image_asset(
             gen_kwargs["reference_image_path"] = reference_image_path
             gen_kwargs["reference_image_hash"] = ref_hash
 
+        await unload_ollama_vram_best_effort()
+        global _comfy_used_recently
+        _comfy_used_recently = True
         paths = await asyncio.to_thread(comfy_image.generate_image, **gen_kwargs)
         if not paths:
             raise HTTPException(status_code=502, detail="Image generator returned no files.")
@@ -245,10 +357,14 @@ async def try_generate_scene_asset(
 
     if ref_path:
         full_prompt = _build_reference_scene_prompt(clean, style_prefix=style_prefix, hero_appearance=hero_appearance)
-        neg_prompt = f"{DEFAULT_NEGATIVE_PROMPT}, different person, wrong face, different character, turning away"
-        width, height = 512, 512
+        neg_prompt = (
+            f"{DEFAULT_NEGATIVE_PROMPT}, different person, wrong face, different character, "
+            "close-up portrait, headshot, face close-up, mugshot, solo portrait"
+        )
+        width, height = (768, 432) if kind == "location" else (512, 512)
     elif hero_in_scene and kind == "location" and hero_appearance and hero_appearance.strip():
-        full_prompt = f"Featuring the hero ({hero_appearance.strip()[:220]}) in this scene: {clean}, {style_prefix}, rich details, sharp focus"
+        hero_traits = _sanitize_appearance_for_scene(hero_appearance) or hero_appearance.strip()[:130]
+        full_prompt = f"Wide cinematic dark fantasy RPG scene: {clean}, featuring the hero ({hero_traits}) in action, {style_prefix}, rich details, sharp focus"
         width, height = 768, 432
     else:
         full_prompt = f"{clean}, {style_prefix}, rich details, sharp focus"
@@ -334,10 +450,15 @@ async def generate_scene_image(
             hero_appearance=request.hero_appearance,
         )
         base_neg = request.negative_prompt if request.negative_prompt is not None else DEFAULT_NEGATIVE_PROMPT
-        final_neg = f"{base_neg}, different person, wrong face, different character, turning away"
-        width, height = max(width, 512), max(height, 512)
+        final_neg = (
+            f"{base_neg}, different person, wrong face, different character, "
+            "close-up portrait, headshot, face close-up, mugshot, solo portrait"
+        )
+        width = max(width, 768 if request.kind == "location" else 512)
+        height = max(height, 432)
     elif request.hero_in_scene and request.hero_appearance and request.hero_appearance.strip():
-        final_prompt = f"Featuring the hero ({request.hero_appearance.strip()[:220]}) in this scene: {clean_prompt}"
+        hero_traits = _sanitize_appearance_for_scene(request.hero_appearance) or request.hero_appearance.strip()[:130]
+        final_prompt = f"Wide cinematic dark fantasy RPG scene: {clean_prompt}, featuring the hero ({hero_traits}) in action"
 
     try:
         url, is_cached = await generate_cached_image_asset(
