@@ -130,10 +130,10 @@ export const api = {
   updateCampaign: (campaignId, payload) =>
     api.fetchJSON(`/campaigns/${campaignId}`, { method: 'PATCH', body: payload }),
 
-  addJournalEntry: (campaignId, role, content) =>
+  addJournalEntry: (campaignId, role, content, sender = null) =>
     api.fetchJSON(`/campaigns/${campaignId}/journal`, {
       method: 'POST',
-      body: { message: { role, content } },
+      body: { message: sender ? { role, content, sender } : { role, content } },
     }),
 
   saveServerCheckpoint: (campaignId, payload = null) =>

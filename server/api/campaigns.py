@@ -197,6 +197,34 @@ async def update_campaign(
     return result_holder["meta"]
 
 
+async def _resolve_journal_sender_name(campaign_id: str, user_code: str) -> Optional[str]:
+    """Resolves hero/character name (or username fallback) when journal client omits sender."""
+    target = str(campaign_id)
+    active_rooms = await storage.room_store.list_rooms()
+    for room in active_rooms:
+        if str(room.get("campaign_id") or "") == target:
+            hero = (room.get("player_heroes") or {}).get(user_code)
+            if isinstance(hero, dict) and str(hero.get("hero_name") or "").strip():
+                return str(hero["hero_name"]).strip()[:120]
+
+    chars_file = storage.get_user_characters_file(user_code)
+    if chars_file:
+        chars = await storage.read_json_async(chars_file)
+        if isinstance(chars, list) and chars and isinstance(chars[0], dict):
+            name = str(chars[0].get("name") or "").strip()
+            if name:
+                return name[:120]
+
+    profile_file = storage.get_user_profile_file(user_code)
+    if profile_file:
+        profile = await storage.read_json_async(profile_file)
+        if isinstance(profile, dict):
+            username = str(profile.get("username") or "").strip()
+            if username:
+                return username[:120]
+    return None
+
+
 @router.post("/{campaign_id}/journal", response_model=CampaignJournal)
 async def add_journal_entry(
     campaign_id: str,
@@ -212,13 +240,19 @@ async def add_journal_entry(
     if not await storage.path_exists_async(journal_path):
         raise HTTPException(status_code=404, detail="Campaign journal not found.")
 
+    entry = request.message
+    if entry.role == "user" and not entry.sender:
+        resolved_sender = await _resolve_journal_sender_name(campaign_id, user_code)
+        if resolved_sender:
+            entry = entry.model_copy(update={"sender": resolved_sender})
+
     result_holder = {}
 
     def _updater(journal_data):
         if journal_data is None:
             raise HTTPException(status_code=404, detail="Campaign journal not found.")
         journal = CampaignJournal(**journal_data)
-        journal.entries.append(request.message)
+        journal.entries.append(entry)
         result_holder["journal"] = journal
         return journal.model_dump()
 
@@ -369,13 +403,14 @@ def _coerce_restored_journal_entries(raw_items: list) -> list[Message]:
         if role not in ("user", "assistant", "system") or not content:
             continue
         ts = item.get("timestamp")
+        sender = item.get("sender")
         if ts is not None:
             try:
-                entries.append(Message(role=role, content=content, timestamp=ts))
+                entries.append(Message(role=role, content=content, sender=sender, timestamp=ts))
                 continue
             except (ValueError, TypeError):
                 pass
-        entries.append(Message(role=role, content=content))
+        entries.append(Message(role=role, content=content, sender=sender))
     return entries
 
 

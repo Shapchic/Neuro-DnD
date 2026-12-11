@@ -72,7 +72,7 @@
 
 **Assistant Response:**
 ### Часть 1: Сцена
-На кривом дубовом столбе выжжено: «Берегись топей после заката — мертвец платит звонкой монетой». Едва ты поднимаешь глаза, как из высокой осоки впереди вылетает заляпанный тиной беглец с фонарём и врезается прямо в твоё плечо, хрипя: «Прячься, за мной идут утопленники!» Позади него кусты уже ломаются под тяжёлыми шагами двух позеленевших фигур с ржавыми баграми.
+На кривом дубовом столбе выжжено: «Берегись топей после заката — мертвец платит звонкой монетой». Едва ты поднимаешь глаза, как из высокой осоки впереди вылетает заляпанный тиной беглец с фонарём и врезается прямо в твоё плечо, а следом ржавый багор первого утопленника полосует тебе предплечье до крови! Позади беглеца из камышей уже лезут двое позеленевших мертвецов.
 
 ### Часть 2: Действия
 1. Сбить первого утопленника с ног ударом длинного меча, пока беглец приходит в себя.
@@ -82,8 +82,9 @@
 ```json
 {
   "location": "Развилка у старого столба",
-  "location_image_prompt": "muddy twilight crossroads beside a crooked oak signpost, panicked mud-splattered villager dropping a flickering lantern as two eerie drowned corpses with rusted gaff hooks emerge from reeds",
+  "location_image_prompt": "muddy twilight crossroads beside a crooked oak signpost, wounded hero slashing back as a mud-splattered villager drops a lantern and two drowned corpses with rusted gaff hooks lunge from reeds",
   "hero_in_scene": true,
+  "hp_delta": -4,
   "enemy_name": "Болотный утопленник",
   "enemy_image_prompt": "bloated green-skinned drowned revenant dragging a rusted iron gaff hook through twilight marsh reeds, hollow glowing eyes, dark fantasy concept art",
   "roll_sides": 20,

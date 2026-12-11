@@ -36,7 +36,16 @@ class UserSettings(BaseModel):
 class Message(BaseModel):
     role: Literal["user", "assistant", "system"] # 'user', 'assistant', or 'system'
     content: str = Field(..., min_length=1, max_length=32000)
+    sender: Optional[str] = Field(default=None, max_length=120)
     timestamp: datetime = Field(default_factory=_utc_now)
+
+    @field_validator("sender", mode="before")
+    @classmethod
+    def normalize_sender(cls, v: Any) -> Optional[str]:
+        if isinstance(v, str):
+            cleaned = v.strip()
+            return cleaned[:120] if cleaned else None
+        return None
 
     @field_validator("role", mode="before")
     @classmethod

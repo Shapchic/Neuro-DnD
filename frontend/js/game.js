@@ -322,9 +322,19 @@ function applyMasterMeta(meta, activeHero, time) {
   if (activeHero) {
     const maxHp = computeMaxHp(activeHero.classId, activeHero.stats);
     const prevHp = state.heroCurrentHp !== null ? state.heroCurrentHp : maxHp;
+    const parseIntLike = (val) => {
+      if (typeof val === 'number' && !Number.isNaN(val)) return Math.round(val);
+      if (typeof val === 'string') {
+        const m = val.match(/^\s*([+-]?\d+)/);
+        if (m) return Number(m[1]);
+      }
+      return NaN;
+    };
+    const parsedHp = parseIntLike(meta.hp);
+    const parsedDelta = parseIntLike(meta.hp_delta);
 
-    if (typeof meta.hp === 'number' && !Number.isNaN(meta.hp)) {
-      const nextHp = Math.max(0, Math.min(maxHp, Math.round(meta.hp)));
+    if (!Number.isNaN(parsedHp)) {
+      const nextHp = Math.max(0, Math.min(maxHp, parsedHp));
       state.heroCurrentHp = nextHp;
       if (nextHp !== prevHp) {
         const diff = nextHp - prevHp;
@@ -333,13 +343,12 @@ function applyMasterMeta(meta, activeHero, time) {
           time,
         });
       }
-    } else if (typeof meta.hp_delta === 'number' && !Number.isNaN(meta.hp_delta)) {
-      const delta = Math.round(meta.hp_delta);
-      const nextHp = Math.max(0, Math.min(maxHp, prevHp + delta));
+    } else if (!Number.isNaN(parsedDelta)) {
+      const nextHp = Math.max(0, Math.min(maxHp, prevHp + parsedDelta));
       state.heroCurrentHp = nextHp;
-      if (delta !== 0) {
+      if (parsedDelta !== 0) {
         state.journalEntries.unshift({
-          title: delta < 0 ? `Получен урон (${delta} HP)` : `Восстановлено здоровье (+${delta} HP)`,
+          title: parsedDelta < 0 ? `Получен урон (${parsedDelta} HP)` : `Восстановлено здоровье (+${parsedDelta} HP)`,
           time,
         });
       }
@@ -692,7 +701,7 @@ export async function sendAction(text, onUpdate) {
     const campaignId = state.currentCampaign.id;
 
     // Сохраняем ход игрока в серверный журнал (дождёмся перед сохранением чекпоинта)
-    journalSaves.push(api.addJournalEntry(campaignId, 'user', action).catch(() => {}));
+    journalSaves.push(api.addJournalEntry(campaignId, 'user', action, senderName).catch(() => {}));
 
     // Отправляем в модель только скользящее окно последних реплик + структурированный context
     const historyMessages = state.sceneHistory
@@ -839,7 +848,13 @@ function normalizeMasterHeadingLabel(rawHeading) {
 }
 
 function formatMasterSceneMarkup(text) {
-  return escapeHtml(text)
+  const cleaned = String(text || '')
+    .replace(/(?:^|\n)[ \t]*(?:#{1,4}[ \t]*|\*{0,2})(?:JSON|Метаданные|Metadata)\s*:?\*{0,2}[ \t]*(?=\n|$)/gi, '')
+    .replace(/(?:^|\n)[ \t]*\*{0,2}(?:ХП|HP|Здоровье)\s*:\s*(?:[+-]\d+|\d+\s*\/\s*\d+)[^\n]*\*{0,2}[ \t]*(?=\n|$)/gi, '')
+    .replace(/(?:^|\n)[ \t]*\*{0,2}(?:Теперь\s+у\s+тебя|У\s+тебя\s+остал[^\n]*|Остал[^\n]*(?:здоровья|хп|hp)|Тво[ёе]\s+здоровье|Текущ[^\n]*(?:хп|hp|здоровье))[^\n]*?\*{0,2}\d+\s*(?:\/|из)\s*\d+\*{0,2}[^\n]*?(?=\n|$)/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return escapeHtml(cleaned)
     .replace(
       /(?:^|\n)#{1,4}\s+([^\n]+)/g,
       (_, heading) =>
@@ -878,9 +893,10 @@ export function renderSceneHistoryMarkup() {
                   ${escapeHtml(scene.content)}
                 </div>`;
             }
+            const fallbackSender = (state.currentRoom?.players?.length || 0) > 1 ? t('companionWord') : t('you');
             return `
               <div class="mb-5 pl-4 border-l-2 border-[#9cb3a6]/50">
-                <div class="font-display text-[10px] uppercase tracking-[0.2em] text-[#9cb3a6] mb-1">${escapeHtml(scene.sender || t('you'))} ${scene.time ? `• ${escapeHtml(scene.time)}` : ''}</div>
+                <div class="font-display text-[10px] uppercase tracking-[0.2em] text-[#9cb3a6] mb-1">${escapeHtml(scene.sender || fallbackSender)} ${scene.time ? `• ${escapeHtml(scene.time)}` : ''}</div>
                 <p class="text-sm sm:text-base text-[#dcd4c3] leading-relaxed">${escapeHtml(scene.content)}</p>
               </div>`;
           })
