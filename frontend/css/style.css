@@ -1,0 +1,1319 @@
+:root {
+  --primary: #c88b3a;
+  --secondary: #7a2828;
+  --background: #0b0d10;
+  --surface: #12151a;
+  --surface-elevated: #181c23;
+  --bone: #e2d9c8;
+  --muted: #938b7d;
+  --papyrus-dark: #1f1b17;
+  --papyrus-mid: #2a241e;
+  --papyrus-border: rgba(200, 139, 58, 0.22);
+  --border-subtle: rgba(200, 139, 58, 0.24);
+  --border-strong: rgba(200, 139, 58, 0.55);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--bone);
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  overflow-x: hidden;
+}
+
+.font-display {
+  font-family: 'Cinzel', 'Cormorant Garamond', Georgia, serif;
+  letter-spacing: 0.06em;
+}
+
+.font-lore {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+}
+
+.pixel-art {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Виньетка */
+.dark-vignette {
+  position: relative;
+}
+
+.dark-vignette::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 42%, transparent 38%, rgba(7, 8, 10, 0.58) 100%);
+}
+
+.vivid-art {
+  filter: saturate(1.22) contrast(1.06) brightness(1.04);
+}
+
+/* Плавающие угольки и свет костра */
+.bonfire-glow {
+  position: absolute;
+  left: var(--fire-x, 22%);
+  bottom: var(--fire-y, 16%);
+  width: 340px;
+  height: 260px;
+  transform: translate(-50%, 25%);
+  pointer-events: none;
+  z-index: 4;
+  background: radial-gradient(
+    ellipse at 50% 62%,
+    rgba(255, 168, 62, 0.5) 0%,
+    rgba(224, 92, 26, 0.26) 36%,
+    rgba(130, 38, 18, 0.08) 65%,
+    transparent 82%
+  );
+  filter: blur(18px);
+  animation: bonfirePulse 2.8s ease-in-out infinite alternate;
+}
+
+@keyframes bonfirePulse {
+  0% {
+    opacity: 0.68;
+    transform: translate(-50%, 25%) scale(0.92);
+  }
+  35% {
+    opacity: 1;
+    transform: translate(-50%, 25%) scale(1.06);
+  }
+  65% {
+    opacity: 0.78;
+    transform: translate(-50%, 25%) scale(0.97);
+  }
+  100% {
+    opacity: 0.96;
+    transform: translate(-50%, 25%) scale(1.03);
+  }
+}
+
+/* Вспышка молнии справа вверху на главном баннере */
+.lightning-flash {
+  position: absolute;
+  left: 85%;
+  top: 22%;
+  width: 340px;
+  height: 260px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 5;
+  background: radial-gradient(
+    ellipse at 50% 45%,
+    rgba(225, 240, 255, 0.92) 0%,
+    rgba(155, 195, 255, 0.45) 30%,
+    rgba(95, 130, 195, 0.14) 60%,
+    transparent 80%
+  );
+  mix-blend-mode: screen;
+  filter: blur(10px);
+  opacity: 0;
+  animation: lightningStrike 7.5s linear infinite;
+}
+
+.lightning-sky-glint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+  background: radial-gradient(circle at 86% 20%, rgba(190, 220, 255, 0.26) 0%, transparent 55%);
+  mix-blend-mode: screen;
+  opacity: 0;
+  animation: lightningStrike 7.5s linear infinite;
+}
+
+@keyframes lightningStrike {
+  0%, 71% {
+    opacity: 0;
+  }
+  72% {
+    opacity: 0.95;
+  }
+  73.2% {
+    opacity: 0.15;
+  }
+  74.2% {
+    opacity: 1;
+  }
+  76% {
+    opacity: 0.35;
+  }
+  78.5%, 100% {
+    opacity: 0;
+  }
+}
+
+.ember-field {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.ember {
+  position: absolute;
+  bottom: var(--start-y, 24%);
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff3c4 0%, #ffb347 38%, #e0531f 75%, transparent 100%);
+  box-shadow: 0 0 10px rgba(255, 148, 46, 0.92), 0 0 22px rgba(224, 72, 24, 0.55);
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: emberRiseA var(--dur, 4.8s) ease-out var(--delay, 0s) infinite;
+}
+
+.ember--alt {
+  animation-name: emberRiseB;
+}
+
+.ember--soft {
+  filter: blur(1.1px);
+  box-shadow: 0 0 14px rgba(255, 126, 36, 0.85);
+}
+
+@keyframes emberRiseA {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.85);
+    opacity: 0;
+  }
+  12% {
+    opacity: var(--max-op, 0.98);
+  }
+  48% {
+    transform: translate3d(var(--sway, 26px), -26vh, 0) scale(1.05);
+    opacity: 0.88;
+  }
+  80% {
+    transform: translate3d(calc(var(--sway, 26px) * -0.4), -48vh, 0) scale(0.65);
+    opacity: 0.45;
+  }
+  100% {
+    transform: translate3d(var(--drift, 40px), -64vh, 0) scale(0.2);
+    opacity: 0;
+  }
+}
+
+@keyframes emberRiseB {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.75);
+    opacity: 0;
+  }
+  14% {
+    opacity: var(--max-op, 0.92);
+  }
+  52% {
+    transform: translate3d(calc(var(--sway, 24px) * -0.9), -28vh, 0) scale(1);
+    opacity: 0.85;
+  }
+  82% {
+    transform: translate3d(calc(var(--sway, 24px) * 0.5), -50vh, 0) scale(0.55);
+    opacity: 0.4;
+  }
+  100% {
+    transform: translate3d(var(--drift, -34px), -66vh, 0) scale(0.18);
+    opacity: 0;
+  }
+}
+
+/* Статусы валидации полей */
+.field-hint {
+  font-size: 0.72rem;
+  margin-top: 0.35rem;
+  min-height: 1rem;
+  transition: color 0.2s ease;
+}
+
+.field-hint--ok {
+  color: #8fbc8f;
+}
+
+.field-hint--err {
+  color: #e07070;
+}
+
+.field-hint--muted {
+  color: #8b8579;
+}
+
+.ds-input--valid {
+  border-color: rgba(143, 188, 143, 0.55);
+}
+
+.ds-input--invalid {
+  border-color: rgba(224, 112, 112, 0.65);
+}
+
+/* Записки Dark Souls (раздел «Как играть») */
+.soapstone-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 1rem 0.9rem;
+  background: radial-gradient(ellipse at 50% 45%, rgba(235, 96, 28, 0.14) 0%, rgba(15, 16, 20, 0.86) 72%);
+  border: 1px solid rgba(200, 139, 58, 0.18);
+  transition: transform 0.25s ease, border-color 0.25s ease, background 0.25s ease;
+  cursor: pointer;
+}
+
+.soapstone-card:hover,
+.soapstone-card--active {
+  border-color: rgba(255, 138, 52, 0.65);
+  background: radial-gradient(ellipse at 50% 45%, rgba(245, 108, 32, 0.26) 0%, rgba(18, 16, 15, 0.92) 75%);
+  transform: translateY(-3px);
+}
+
+.soapstone-strips {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 96px;
+  transform: rotate(-10deg) skewX(-12deg);
+  padding: 6px 0;
+}
+
+.soapstone-strip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 11px;
+  border-radius: 999px;
+  background: radial-gradient(ellipse at 50% 50%, #ff9d3b 0%, #e65c17 55%, rgba(210, 62, 14, 0) 92%);
+  box-shadow: 0 0 12px rgba(255, 118, 34, 0.85), 0 0 22px rgba(215, 62, 16, 0.45);
+  animation: runePulse 3s ease-in-out infinite alternate;
+  overflow: hidden;
+}
+
+.soapstone-glyphs {
+  font-size: 9px;
+  line-height: 1;
+  letter-spacing: 1px;
+  font-weight: 800;
+  color: rgba(18, 9, 4, 0.92);
+  text-shadow: 0 0 2px rgba(255, 180, 90, 0.45);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.soapstone-strip:nth-child(2) {
+  width: 100%;
+  animation-delay: 0.45s;
+}
+
+.soapstone-strip:nth-child(1) {
+  width: 84%;
+  margin-left: 10%;
+}
+
+.soapstone-strip:nth-child(3) {
+  width: 72%;
+  margin-left: 14%;
+  animation-delay: 0.9s;
+}
+
+@keyframes runePulse {
+  0% {
+    opacity: 0.62;
+    filter: brightness(0.9);
+  }
+  100% {
+    opacity: 1;
+    filter: brightness(1.22);
+  }
+}
+
+.ds-msg-box {
+  position: relative;
+  background: linear-gradient(
+    90deg,
+    rgba(8, 9, 11, 0.15) 0%,
+    rgba(10, 11, 13, 0.92) 10%,
+    rgba(12, 13, 15, 0.95) 50%,
+    rgba(10, 11, 13, 0.92) 90%,
+    rgba(8, 9, 11, 0.15) 100%
+  );
+  animation: fadeUpIn 0.35s ease forwards;
+}
+
+.ds-msg-rule {
+  height: 1px;
+  width: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(186, 156, 98, 0.65) 12%,
+    rgba(214, 184, 122, 0.85) 50%,
+    rgba(186, 156, 98, 0.65) 88%,
+    transparent 100%
+  );
+}
+
+.ds-msg-medallion {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 35% 30%, #489c8a 0%, #1c4c48 52%, #0c1f22 100%);
+  border: 2px solid rgba(176, 162, 128, 0.55);
+  box-shadow: inset 0 0 14px rgba(130, 240, 215, 0.45), 0 0 18px rgba(48, 138, 122, 0.35);
+  color: #d9fff6;
+}
+
+.ds-msg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 1.05rem;
+  color: #d6cebe;
+  padding: 0.25rem 0.7rem;
+  transition: color 0.2s ease, transform 0.15s ease;
+}
+
+.ds-msg-btn:hover {
+  color: #ffcf7a;
+}
+
+.ds-msg-btn:active {
+  transform: scale(0.96);
+}
+
+.ds-key-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 50%;
+  font-family: 'Inter', sans-serif;
+  font-size: 0.68rem;
+  font-weight: 700;
+  border: 1px solid rgba(214, 184, 122, 0.5);
+  background: rgba(20, 22, 26, 0.9);
+  color: #e2d9c8;
+}
+
+/* Анимации появления и атмосферы */
+@keyframes heroDrift {
+  0% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.015);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.hero-bg-drift {
+  animation: heroDrift 26s ease-in-out infinite;
+}
+
+@keyframes fadeUpIn {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes titleReveal {
+  from {
+    opacity: 0;
+    letter-spacing: 0.24em;
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    letter-spacing: 0.12em;
+    filter: blur(0);
+  }
+}
+
+.anim-hero-epigraph {
+  opacity: 0;
+  animation: fadeUpIn 0.9s ease 0.1s forwards;
+}
+
+.anim-hero-title {
+  opacity: 0;
+  animation: titleReveal 1.2s cubic-bezier(0.22, 1, 0.36, 1) 0.25s forwards;
+}
+
+.anim-hero-sub {
+  opacity: 0;
+  animation: fadeUpIn 0.9s ease 0.55s forwards;
+}
+
+.anim-hero-actions {
+  opacity: 0;
+  animation: fadeUpIn 0.9s ease 0.8s forwards;
+}
+
+.reveal {
+  opacity: 0;
+  transform: translateY(28px);
+  transition: opacity 0.75s cubic-bezier(0.22, 1, 0.36, 1), transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.reveal.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.page-enter {
+  animation: fadeUpIn 0.45s ease forwards;
+}
+
+/* Навигация */
+.ds-navbar {
+  background: linear-gradient(180deg, rgba(11, 13, 16, 0.94) 0%, rgba(11, 13, 16, 0.65) 75%, transparent 100%);
+  border-bottom: 1px solid rgba(200, 139, 58, 0.14);
+  backdrop-filter: blur(8px);
+}
+
+.ds-nav-link {
+  position: relative;
+  font-family: 'Cinzel', 'Cormorant Garamond', serif;
+  font-size: 0.8rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--bone);
+  opacity: 0.82;
+  transition: color 0.25s ease, opacity 0.25s ease;
+}
+
+.ds-nav-link::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 1px;
+  background: var(--primary);
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 0.25s ease;
+}
+
+.ds-nav-link:hover {
+  color: var(--primary);
+  opacity: 1;
+}
+
+.ds-nav-link:hover::after {
+  transform: scaleX(1);
+}
+
+/* Кнопки */
+.btn-ember {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.82rem 1.85rem;
+  font-family: 'Cinzel', 'Cormorant Garamond', serif;
+  font-size: 0.84rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #f6eedf;
+  background: linear-gradient(180deg, rgba(200, 139, 58, 0.26) 0%, rgba(122, 40, 40, 0.56) 100%);
+  border: 1px solid var(--border-strong);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.55), 0 8px 24px rgba(0, 0, 0, 0.55);
+  transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease, background 0.22s ease;
+}
+
+.btn-ember::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -120%;
+  width: 60%;
+  height: 100%;
+  background: linear-gradient(110deg, transparent, rgba(255, 224, 168, 0.18), transparent);
+  transition: left 0.55s ease;
+}
+
+.btn-ember:hover::before {
+  left: 140%;
+}
+
+.btn-ember:hover {
+  border-color: var(--primary);
+  background: linear-gradient(180deg, rgba(200, 139, 58, 0.4) 0%, rgba(122, 40, 40, 0.72) 100%);
+  box-shadow: inset 0 0 14px rgba(200, 139, 58, 0.24), 0 10px 30px rgba(0, 0, 0, 0.7);
+  transform: translateY(-2px);
+}
+
+.btn-iron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.82rem 1.65rem;
+  font-family: 'Cinzel', 'Cormorant Garamond', serif;
+  font-size: 0.82rem;
+  font-weight: 500;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--bone);
+  background: rgba(18, 21, 26, 0.8);
+  border: 1px solid rgba(226, 217, 200, 0.22);
+  transition: transform 0.22s ease, border-color 0.22s ease, color 0.22s ease, background 0.22s ease, box-shadow 0.22s ease;
+}
+
+.btn-iron:hover {
+  border-color: var(--primary);
+  color: #fff6e5;
+  background: rgba(28, 32, 40, 0.94);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+  transform: translateY(-2px);
+}
+
+/* Разделители с ромбом */
+.ornament-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  width: 100%;
+  max-width: 28rem;
+  margin-inline: auto;
+}
+
+.ornament-divider::before,
+.ornament-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--border-strong), transparent);
+}
+
+.ornament-diamond {
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  border: 1px solid var(--primary);
+  background: var(--background);
+  flex-shrink: 0;
+}
+
+/* Органический рваный край старого папируса (SVG fractalNoise) */
+.papyrus-section {
+  position: relative;
+  background-color: var(--papyrus-dark);
+  background-image:
+    radial-gradient(ellipse at 50% 0%, rgba(200, 139, 58, 0.08), transparent 60%),
+    radial-gradient(rgba(226, 205, 170, 0.04) 1px, transparent 0),
+    linear-gradient(180deg, rgba(11, 13, 16, 0.45) 0%, transparent 18%, transparent 82%, rgba(11, 13, 16, 0.55) 100%);
+  background-size: 100% 100%, 22px 22px, 100% 100%;
+}
+
+.torn-edge-svg {
+  display: block;
+  width: 100%;
+  height: 44px;
+  overflow: visible;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Карточки и рамки */
+.grimoire-card {
+  position: relative;
+  background: linear-gradient(180deg, rgba(20, 23, 29, 0.94) 0%, rgba(12, 14, 18, 0.97) 100%);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72), inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+}
+
+.grimoire-card::before {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border: 1px solid rgba(200, 139, 58, 0.11);
+  pointer-events: none;
+}
+
+.art-frame {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid rgba(200, 139, 58, 0.3);
+  background: #0a0c0f;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
+  transition: border-color 0.35s ease, box-shadow 0.35s ease;
+}
+
+.art-frame:hover {
+  border-color: rgba(200, 139, 58, 0.72);
+  box-shadow: 0 22px 50px rgba(0, 0, 0, 0.78), 0 0 24px rgba(200, 139, 58, 0.14);
+}
+
+.art-frame img {
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), filter 0.45s ease;
+  filter: contrast(1.04) saturate(0.92);
+}
+
+.art-frame:hover img {
+  transform: scale(1.06);
+  filter: contrast(1.08) saturate(1.05);
+}
+
+.chronicle-node {
+  width: 10px;
+  height: 10px;
+  transform: rotate(45deg);
+  border: 1px solid var(--primary);
+  background: var(--background);
+  box-shadow: 0 0 12px rgba(200, 139, 58, 0.5);
+  transition: transform 0.3s ease, background 0.3s ease;
+}
+
+.chronicle-row:hover .chronicle-node {
+  transform: rotate(45deg) scale(1.35);
+  background: var(--primary);
+}
+
+/* RPG-лист профиля */
+.rpg-sheet {
+  position: relative;
+  background: rgba(11, 13, 17, 0.9);
+  border: 1px solid rgba(200, 139, 58, 0.28);
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(8px);
+}
+
+.rpg-sidebar {
+  background: rgba(8, 10, 13, 0.95);
+  border-right: 1px solid rgba(200, 139, 58, 0.18);
+}
+
+.rpg-stat-track {
+  height: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  border: 1px solid rgba(200, 139, 58, 0.16);
+}
+
+.rpg-stat-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #6e7f77 0%, #9cb3a6 100%);
+  transform-origin: left;
+  animation: statGrow 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes statGrow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.rpg-tag {
+  display: inline-block;
+  padding: 0.22rem 0.65rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  color: #c8c1b4;
+  background: rgba(140, 158, 148, 0.14);
+  border: 1px solid rgba(156, 179, 166, 0.24);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.rpg-tag:hover {
+  border-color: var(--primary);
+  background: rgba(200, 139, 58, 0.16);
+}
+
+.rpg-thumb {
+  overflow: hidden;
+  border: 1px solid rgba(226, 217, 200, 0.14);
+  background: #0a0c0f;
+}
+
+.rpg-thumb img {
+  transition: transform 0.55s ease, filter 0.35s ease;
+  filter: saturate(0.85) contrast(1.05);
+}
+
+.rpg-thumb:hover img {
+  transform: scale(1.08);
+  filter: saturate(1.05) contrast(1.08);
+}
+
+/* Карточки списка персонажей и редактор */
+.hero-roster-card {
+  background: rgba(14, 16, 21, 0.9);
+  border: 1px solid rgba(200, 139, 58, 0.2);
+  transition: border-color 0.22s ease, transform 0.22s ease, box-shadow 0.22s ease;
+}
+
+.hero-roster-card:hover {
+  border-color: rgba(200, 139, 58, 0.55);
+  transform: translateY(-2px);
+}
+
+.hero-roster-card--active {
+  border-color: var(--primary);
+  box-shadow: 0 0 22px rgba(200, 139, 58, 0.2), inset 0 0 0 1px rgba(200, 139, 58, 0.25);
+  background: rgba(24, 21, 18, 0.95);
+}
+
+.stat-step-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(20, 23, 29, 0.95);
+  border: 1px solid rgba(200, 139, 58, 0.3);
+  color: var(--bone);
+  font-weight: 600;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.stat-step-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: rgba(200, 139, 58, 0.22);
+}
+
+.stat-step-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.ds-select {
+  width: 100%;
+  background: rgba(9, 11, 14, 0.92);
+  border: 1px solid rgba(226, 217, 200, 0.18);
+  color: var(--bone);
+  padding: 0.7rem 0.95rem;
+  font-size: 0.95rem;
+  outline: none;
+}
+
+.ds-select:focus {
+  border-color: var(--primary);
+}
+
+/* Поля ввода */
+.ds-input {
+  width: 100%;
+  background: rgba(9, 11, 14, 0.85);
+  border: 1px solid rgba(226, 217, 200, 0.18);
+  color: var(--bone);
+  padding: 0.7rem 0.95rem;
+  font-size: 0.95rem;
+  outline: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.ds-input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(200, 139, 58, 0.16);
+}
+
+.ds-input::placeholder {
+  color: #656058;
+}
+
+/* Тосты */
+.toast-root {
+  position: fixed;
+  bottom: 1.5rem;
+  right: 1.5rem;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  max-width: 24rem;
+  pointer-events: none;
+}
+
+.ds-toast {
+  pointer-events: auto;
+  padding: 0.85rem 1.2rem;
+  background: rgba(14, 16, 21, 0.96);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--primary);
+  color: var(--bone);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.7);
+  font-size: 0.9rem;
+  animation: toastIn 0.25s ease forwards;
+}
+
+.ds-toast--error {
+  border-left-color: #b53838;
+  border-color: rgba(181, 56, 56, 0.55);
+}
+
+.ds-toast--success {
+  border-left-color: #c88b3a;
+}
+
+.ds-toast--leaving {
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Адаптив под мобильные и планшеты */
+@media (max-width: 640px) {
+  .btn-ember,
+  .btn-iron {
+    padding: 0.7rem 1.25rem;
+    font-size: 0.76rem;
+    letter-spacing: 0.1em;
+  }
+
+  .ds-nav-link {
+    font-size: 0.72rem;
+    letter-spacing: 0.1em;
+  }
+
+  #toast-root {
+    left: 1rem;
+    right: 1rem;
+    bottom: 1rem;
+    max-width: none;
+  }
+
+  .ds-msg-medallion {
+    width: 3.5rem;
+    height: 3.5rem;
+    font-size: 1.25rem;
+  }
+}
+
+/* ============================================================================
+   Палитры под каждую тему костра (оригинальная тема castle не затрагивается!)
+   ============================================================================ */
+
+/* 1. Храм Огня в лесу (DS1): глубокий мох, древний камень и тёплое лесное золото */
+html[data-scene="shrine"] {
+  --primary: #93b874;
+  --secondary: #2d593e;
+  --background: #080d0a;
+  --surface: #0f1713;
+  --surface-elevated: #15211b;
+  --bone: #e3e9dd;
+  --muted: #8a9b8d;
+  --papyrus-dark: #151e18;
+  --papyrus-mid: #1d2921;
+  --papyrus-border: rgba(147, 184, 116, 0.25);
+  --border-subtle: rgba(147, 184, 116, 0.24);
+  --border-strong: rgba(147, 184, 116, 0.58);
+}
+
+html[data-scene="shrine"] .bg-\[\#0b0d10\] {
+  background-color: #080d0a;
+}
+
+html[data-scene="shrine"] .ds-navbar {
+  background: linear-gradient(180deg, rgba(8, 13, 10, 0.94) 0%, rgba(8, 13, 10, 0.66) 75%, transparent 100%);
+  border-bottom-color: rgba(147, 184, 116, 0.18);
+}
+
+html[data-scene="shrine"] .grimoire-card {
+  background: linear-gradient(180deg, rgba(16, 25, 20, 0.94) 0%, rgba(9, 15, 12, 0.97) 100%);
+  border-color: rgba(147, 184, 116, 0.26);
+}
+
+html[data-scene="shrine"] .grimoire-card::before {
+  border-color: rgba(147, 184, 116, 0.12);
+}
+
+html[data-scene="shrine"] .btn-ember {
+  background: linear-gradient(180deg, rgba(147, 184, 116, 0.28) 0%, rgba(40, 84, 57, 0.68) 100%);
+  border-color: rgba(147, 184, 116, 0.6);
+  color: #f0f5ea;
+}
+
+html[data-scene="shrine"] .btn-ember:hover {
+  border-color: #b5d696;
+  background: linear-gradient(180deg, rgba(147, 184, 116, 0.42) 0%, rgba(45, 96, 65, 0.82) 100%);
+  box-shadow: inset 0 0 14px rgba(147, 184, 116, 0.28), 0 10px 30px rgba(0, 0, 0, 0.7);
+}
+
+html[data-scene="shrine"] .papyrus-section {
+  background-color: #151e18;
+  background-image:
+    radial-gradient(ellipse at 50% 0%, rgba(147, 184, 116, 0.1), transparent 60%),
+    radial-gradient(rgba(210, 232, 195, 0.04) 1px, transparent 0),
+    linear-gradient(180deg, rgba(8, 13, 10, 0.45) 0%, transparent 18%, transparent 82%, rgba(8, 13, 10, 0.55) 100%);
+}
+
+html[data-scene="shrine"] .rpg-sheet {
+  background: rgba(9, 15, 12, 0.92);
+  border-color: rgba(147, 184, 116, 0.3);
+}
+
+html[data-scene="shrine"] .rpg-sidebar {
+  background: rgba(6, 11, 8, 0.96);
+  border-right-color: rgba(147, 184, 116, 0.2);
+}
+
+html[data-scene="shrine"] .hero-roster-card--active,
+html[data-scene="shrine"] .art-frame:hover {
+  border-color: rgba(147, 184, 116, 0.78);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.7), 0 0 22px rgba(147, 184, 116, 0.18);
+}
+
+html[data-scene="shrine"] .rpg-tag {
+  border-color: rgba(147, 184, 116, 0.32);
+  color: #cfe0be;
+}
+
+/* 2. Закат в Маджуле (DS2): янтарный закат, тёплый песчаник и терракота */
+html[data-scene="majula"] {
+  --primary: #e8a94e;
+  --secondary: #9c4324;
+  --background: #140f0b;
+  --surface: #1e1610;
+  --surface-elevated: #281d14;
+  --bone: #f2e6d0;
+  --muted: #b09a7e;
+  --papyrus-dark: #251a12;
+  --papyrus-mid: #312217;
+  --papyrus-border: rgba(232, 169, 78, 0.28);
+  --border-subtle: rgba(232, 169, 78, 0.28);
+  --border-strong: rgba(232, 169, 78, 0.64);
+}
+
+html[data-scene="majula"] .bg-\[\#0b0d10\] {
+  background-color: #140f0b;
+}
+
+html[data-scene="majula"] .ds-navbar {
+  background: linear-gradient(180deg, rgba(20, 15, 11, 0.94) 0%, rgba(20, 15, 11, 0.66) 75%, transparent 100%);
+  border-bottom-color: rgba(232, 169, 78, 0.2);
+}
+
+html[data-scene="majula"] .grimoire-card {
+  background: linear-gradient(180deg, rgba(33, 24, 17, 0.94) 0%, rgba(20, 14, 10, 0.97) 100%);
+  border-color: rgba(232, 169, 78, 0.3);
+}
+
+html[data-scene="majula"] .grimoire-card::before {
+  border-color: rgba(232, 169, 78, 0.14);
+}
+
+html[data-scene="majula"] .btn-ember {
+  background: linear-gradient(180deg, rgba(232, 169, 78, 0.34) 0%, rgba(156, 67, 36, 0.72) 100%);
+  border-color: rgba(232, 169, 78, 0.68);
+  color: #fff5e2;
+}
+
+html[data-scene="majula"] .btn-ember:hover {
+  border-color: #ffd080;
+  background: linear-gradient(180deg, rgba(232, 169, 78, 0.48) 0%, rgba(173, 74, 38, 0.84) 100%);
+  box-shadow: inset 0 0 16px rgba(255, 198, 102, 0.3), 0 10px 30px rgba(0, 0, 0, 0.7);
+}
+
+html[data-scene="majula"] .papyrus-section {
+  background-color: #251a12;
+  background-image:
+    radial-gradient(ellipse at 50% 0%, rgba(232, 169, 78, 0.14), transparent 62%),
+    radial-gradient(rgba(255, 224, 175, 0.05) 1px, transparent 0),
+    linear-gradient(180deg, rgba(20, 15, 11, 0.45) 0%, transparent 18%, transparent 82%, rgba(20, 15, 11, 0.55) 100%);
+}
+
+html[data-scene="majula"] .rpg-sheet {
+  background: rgba(22, 16, 11, 0.92);
+  border-color: rgba(232, 169, 78, 0.34);
+}
+
+html[data-scene="majula"] .rpg-sidebar {
+  background: rgba(16, 11, 8, 0.96);
+  border-right-color: rgba(232, 169, 78, 0.22);
+}
+
+html[data-scene="majula"] .hero-roster-card--active,
+html[data-scene="majula"] .art-frame:hover {
+  border-color: rgba(232, 169, 78, 0.85);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.7), 0 0 24px rgba(232, 169, 78, 0.22);
+}
+
+/* 3. Храм Огня Пепла (DS3): холодный пепел, соборная сталь и багрянец свечей */
+html[data-scene="firelink3"] {
+  --primary: #9eb4ca;
+  --secondary: #6b2535;
+  --background: #090b10;
+  --surface: #11141d;
+  --surface-elevated: #181d29;
+  --bone: #e5e9f0;
+  --muted: #8a95a6;
+  --papyrus-dark: #161922;
+  --papyrus-mid: #1f2330;
+  --papyrus-border: rgba(158, 180, 202, 0.25);
+  --border-subtle: rgba(158, 180, 202, 0.24);
+  --border-strong: rgba(158, 180, 202, 0.56);
+}
+
+html[data-scene="firelink3"] .bg-\[\#0b0d10\] {
+  background-color: #090b10;
+}
+
+html[data-scene="firelink3"] .ds-navbar {
+  background: linear-gradient(180deg, rgba(9, 11, 16, 0.94) 0%, rgba(9, 11, 16, 0.68) 75%, transparent 100%);
+  border-bottom-color: rgba(158, 180, 202, 0.18);
+}
+
+html[data-scene="firelink3"] .grimoire-card {
+  background: linear-gradient(180deg, rgba(19, 23, 33, 0.94) 0%, rgba(11, 13, 19, 0.97) 100%);
+  border-color: rgba(158, 180, 202, 0.24);
+}
+
+html[data-scene="firelink3"] .grimoire-card::before {
+  border-color: rgba(158, 180, 202, 0.11);
+}
+
+html[data-scene="firelink3"] .btn-ember {
+  background: linear-gradient(180deg, rgba(158, 180, 202, 0.22) 0%, rgba(107, 37, 53, 0.68) 100%);
+  border-color: rgba(158, 180, 202, 0.55);
+  color: #f0f4fa;
+}
+
+html[data-scene="firelink3"] .btn-ember:hover {
+  border-color: #c5d7e8;
+  background: linear-gradient(180deg, rgba(158, 180, 202, 0.34) 0%, rgba(128, 42, 62, 0.82) 100%);
+  box-shadow: inset 0 0 14px rgba(158, 180, 202, 0.24), 0 10px 30px rgba(0, 0, 0, 0.72);
+}
+
+html[data-scene="firelink3"] .papyrus-section {
+  background-color: #161922;
+  background-image:
+    radial-gradient(ellipse at 50% 0%, rgba(158, 180, 202, 0.09), transparent 60%),
+    radial-gradient(rgba(215, 226, 240, 0.04) 1px, transparent 0),
+    linear-gradient(180deg, rgba(9, 11, 16, 0.45) 0%, transparent 18%, transparent 82%, rgba(9, 11, 16, 0.55) 100%);
+}
+
+html[data-scene="firelink3"] .rpg-sheet {
+  background: rgba(11, 14, 21, 0.92);
+  border-color: rgba(158, 180, 202, 0.28);
+}
+
+html[data-scene="firelink3"] .rpg-sidebar {
+  background: rgba(8, 10, 15, 0.96);
+  border-right-color: rgba(158, 180, 202, 0.18);
+}
+
+html[data-scene="firelink3"] .hero-roster-card--active,
+html[data-scene="firelink3"] .art-frame:hover {
+  border-color: rgba(158, 180, 202, 0.76);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72), 0 0 22px rgba(158, 180, 202, 0.18);
+}
+
+html[data-scene="firelink3"] .rpg-tag {
+  border-color: rgba(158, 180, 202, 0.3);
+  color: #cdd9e6;
+}
+
+/* ============================================================================
+   Анимированный 2D/SVG бросок куба d20
+   ============================================================================ */
+.dice-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0.75rem 0.5rem;
+}
+
+.dice-svg {
+  width: 86px;
+  height: 86px;
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.75));
+  transition: transform 0.25s ease, filter 0.3s ease;
+}
+
+.dice-svg--rolling {
+  animation: diceTumble 0.34s linear infinite;
+  filter: drop-shadow(0 0 14px rgba(200, 139, 58, 0.65));
+}
+
+.dice-svg--landed {
+  animation: diceLand 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.dice-svg--crit {
+  animation: diceLand 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  filter: drop-shadow(0 0 20px rgba(255, 207, 122, 0.85));
+}
+
+.dice-svg--fumble {
+  animation: diceFumbleShake 0.48s ease forwards;
+  filter: drop-shadow(0 0 18px rgba(196, 56, 56, 0.85));
+}
+
+@keyframes diceTumble {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  25% {
+    transform: rotate(90deg) scale(1.07) translateY(-3px);
+  }
+  50% {
+    transform: rotate(180deg) scale(0.96);
+  }
+  75% {
+    transform: rotate(270deg) scale(1.06) translateY(-2px);
+  }
+  100% {
+    transform: rotate(360deg) scale(1);
+  }
+}
+
+@keyframes diceLand {
+  0% {
+    transform: scale(1.24);
+  }
+  60% {
+    transform: scale(0.95);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes diceFumbleShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px) rotate(-5deg); }
+  40% { transform: translateX(6px) rotate(5deg); }
+  60% { transform: translateX(-4px) rotate(-3deg); }
+  80% { transform: translateX(3px) rotate(2deg); }
+}
+
+/* ============================================================================
+   Баннер «ВЫ ПОГИБЛИ» / YOU DIED в духе Dark Souls
+   ============================================================================ */
+.ds-death-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 4, 5, 0.82);
+  backdrop-filter: blur(3px);
+  animation: deathBgFade 0.8s ease forwards;
+}
+
+.ds-death-band {
+  width: 100%;
+  padding: 2.4rem 1.5rem;
+  text-align: center;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(0, 0, 0, 0.86) 22%,
+    rgba(0, 0, 0, 0.94) 50%,
+    rgba(0, 0, 0, 0.86) 78%,
+    transparent 100%
+  );
+  animation: deathBandIn 1s ease forwards;
+}
+
+.ds-death-title {
+  font-family: 'Cinzel', 'Cormorant Garamond', Georgia, serif;
+  font-size: clamp(2.4rem, 7vw, 5.2rem);
+  font-weight: 600;
+  text-transform: uppercase;
+  color: #9e1b1b;
+  letter-spacing: 0.24em;
+  text-shadow:
+    0 0 28px rgba(175, 24, 24, 0.72),
+    0 0 64px rgba(120, 12, 12, 0.55),
+    0 4px 16px rgba(0, 0, 0, 0.95);
+  animation: deathTitleSpread 2.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.ds-death-sub {
+  margin-top: 0.65rem;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-style: italic;
+  font-size: 1.15rem;
+  color: #b7a89c;
+  opacity: 0;
+  animation: deathActionsIn 0.8s ease 0.75s forwards;
+}
+
+.ds-death-actions {
+  margin-top: 2rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.85rem;
+  padding: 0 1rem;
+  opacity: 0;
+  animation: deathActionsIn 0.75s ease 1.15s forwards;
+}
+
+@keyframes deathBgFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes deathBandIn {
+  from { opacity: 0; transform: scaleY(0.65); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+
+@keyframes deathTitleSpread {
+  0% {
+    opacity: 0;
+    letter-spacing: 0.14em;
+    transform: scale(0.92);
+  }
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    letter-spacing: 0.34em;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes deathActionsIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}

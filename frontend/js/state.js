@@ -1,0 +1,392 @@
+export const storage = {
+  getUserCode: () => localStorage.getItem('user_code'),
+  saveUserCode: (code) => localStorage.setItem('user_code', code),
+  removeUserCode: () => localStorage.removeItem('user_code'),
+};
+
+export const state = {
+  currentPage: 'landing',
+  user: null,
+  characters: [],
+  selectedCharacterId: null,
+  characterDraft: null,
+  characterReturnPage: 'profile',
+  heroCurrentHp: null,
+  journalEntries: [],
+  currentSceneImage: null,
+  currentSceneCaption: '',
+  visitedLocations: [], // [{ name, time, visits }]
+  currentLocationName: '',
+  justDied: false,
+  sceneImages: [], // [{ id, src, type: 'location'|'enemy'|'prop', title, time }]
+  activeSceneImageId: null,
+  activeEnemyVisual: null, // { src, name, subtitle }
+  isGeneratingImage: false,
+  imageLoadingLabel: '',
+  tutorialActiveIdx: 0,
+  tutorialShowAll: false,
+  tutorialRatings: [139, 87, 64, 112, 204],
+  tutorialVoted: {},
+  campaigns: [],
+  currentCampaign: null,
+  rooms: [],
+  currentRoom: null,
+  isLobbyReady: false,
+  lobbyMessages: [],
+  initiativeOrder: [],
+  sceneHistory: [],
+  diceRoll: null,
+  pendingCheck: null, // { sides: 20, reason: '...' } — приходит от Мастера по API
+  isRolling: false,
+  isMuted: false,
+  isMicrophoneActive: false,
+  theme: 'dark',
+  language: 'ru',
+  heroScene: 'castle',
+  ambienceVolume: 45,
+  sfxVolume: 60,
+  ambienceEnabled: false,
+  customTheme: {
+    primary: '#c88b3a',
+    secondary: '#7a2828',
+    background: '#0b0d10',
+  },
+  chatMessages: [],
+};
+
+export function loadSavedPreferences() {
+  const savedLang = localStorage.getItem('language');
+  const savedScene = localStorage.getItem('heroScene');
+  const savedAmb = localStorage.getItem('ambienceVolume');
+  const savedSfx = localStorage.getItem('sfxVolume');
+
+  if (savedLang === 'ru' || savedLang === 'en') state.language = savedLang;
+  if (['castle', 'shrine', 'majula', 'firelink3'].includes(savedScene)) state.heroScene = savedScene;
+  if (savedAmb !== null && !Number.isNaN(Number(savedAmb))) state.ambienceVolume = Number(savedAmb);
+  if (savedSfx !== null && !Number.isNaN(Number(savedSfx))) state.sfxVolume = Number(savedSfx);
+}
+
+export function saveScenePreference() {
+  localStorage.setItem('heroScene', state.heroScene);
+}
+
+export function saveAudioPreferences() {
+  localStorage.setItem('ambienceVolume', String(state.ambienceVolume));
+  localStorage.setItem('sfxVolume', String(state.sfxVolume));
+}
+
+export function saveLanguagePreference() {
+  localStorage.setItem('language', state.language);
+}
+
+const SESSION_KEY = 'neuro_dnd_active_session';
+
+export function saveActiveSession() {
+  try {
+    const payload = {
+      selectedCharacterId: state.selectedCharacterId,
+      characterDraft: state.characterDraft,
+      characterReturnPage: state.characterReturnPage,
+      currentCampaign: state.currentCampaign,
+      currentRoom: state.currentRoom,
+      isLobbyReady: state.isLobbyReady,
+      lobbyMessages: state.lobbyMessages,
+      sceneHistory: state.sceneHistory,
+      chatMessages: state.chatMessages,
+      journalEntries: state.journalEntries,
+      heroCurrentHp: state.heroCurrentHp,
+      currentSceneImage: state.currentSceneImage,
+      currentSceneCaption: state.currentSceneCaption,
+      visitedLocations: (state.visitedLocations || []).slice(-20),
+      currentLocationName: state.currentLocationName || '',
+      sceneImages: (state.sceneImages || []).slice(-16),
+      activeSceneImageId: state.activeSceneImageId,
+      activeEnemyVisual: state.activeEnemyVisual,
+      pendingCheck: state.pendingCheck,
+      initiativeOrder: state.initiativeOrder,
+    };
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function loadActiveSession() {
+  try {
+    const raw = sessionStorage.getItem(SESSION_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== 'object') return;
+    Object.assign(state, {
+      selectedCharacterId: data.selectedCharacterId ?? state.selectedCharacterId,
+      characterDraft: data.characterDraft ?? null,
+      characterReturnPage: data.characterReturnPage ?? 'profile',
+      currentCampaign: data.currentCampaign ?? null,
+      currentRoom: data.currentRoom ?? null,
+      isLobbyReady: Boolean(data.isLobbyReady),
+      lobbyMessages: Array.isArray(data.lobbyMessages) ? data.lobbyMessages : [],
+      sceneHistory: Array.isArray(data.sceneHistory) ? data.sceneHistory : [],
+      chatMessages: Array.isArray(data.chatMessages) ? data.chatMessages : [],
+      journalEntries: Array.isArray(data.journalEntries) ? data.journalEntries : [],
+      heroCurrentHp: data.heroCurrentHp ?? null,
+      currentSceneImage: data.currentSceneImage ?? null,
+      currentSceneCaption: data.currentSceneCaption ?? '',
+      visitedLocations: Array.isArray(data.visitedLocations) ? data.visitedLocations : [],
+      currentLocationName: data.currentLocationName ?? '',
+      sceneImages: Array.isArray(data.sceneImages) ? data.sceneImages : [],
+      activeSceneImageId: data.activeSceneImageId ?? null,
+      activeEnemyVisual: data.activeEnemyVisual ?? null,
+      pendingCheck: data.pendingCheck ?? null,
+      initiativeOrder: Array.isArray(data.initiativeOrder) ? data.initiativeOrder : [],
+    });
+  } catch {
+    sessionStorage.removeItem(SESSION_KEY);
+  }
+}
+
+function getCheckpointKey(userCode) {
+  return `neuro_dnd_checkpoints_${userCode || 'guest'}`;
+}
+
+function readAllCheckpoints(userCode) {
+  try {
+    const raw = localStorage.getItem(getCheckpointKey(userCode));
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeAllCheckpoints(userCode, all) {
+  localStorage.setItem(getCheckpointKey(userCode), JSON.stringify(all));
+}
+
+function normalizeCheckpointList(entry) {
+  if (!entry) return [];
+  if (Array.isArray(entry)) return entry.filter((x) => x && typeof x === 'object');
+  // Миграция старого формата (один объект чекпоинта) в массив слотов
+  if (typeof entry === 'object' && entry.savedAt) {
+    return [{ id: 'cp_legacy', label: 'Последний чекпоинт', isAuto: true, ...entry }];
+  }
+  return [];
+}
+
+export function listCampaignCheckpoints(campaignId = state.currentCampaign?.id) {
+  if (!campaignId) return [];
+  const userCode = state.user?.user_code || storage.getUserCode() || 'guest';
+  const all = readAllCheckpoints(userCode);
+  return normalizeCheckpointList(all[String(campaignId)]);
+}
+
+// Не сохраняем огромные inline base64-картинки (>60KB) внутри кэша чекпоинтов (серверные URL сохраняются всегда)
+function stripHeavyBase64(url) {
+  if (typeof url === 'string' && url.startsWith('data:image/') && url.length > 60000) {
+    return null;
+  }
+  return url || null;
+}
+
+function compactSceneHistory(list) {
+  return (list || []).slice(-60).map((item) => ({
+    ...item,
+    image: stripHeavyBase64(item.image),
+  }));
+}
+
+function compactSceneImages(list) {
+  return (list || [])
+    .slice(-12)
+    .map((img) => ({ ...img, src: stripHeavyBase64(img.src) }))
+    .filter((img) => Boolean(img.src));
+}
+
+export function saveCampaignCheckpoint(campaignId = state.currentCampaign?.id, options = {}) {
+  if (!campaignId) return null;
+  const { isAuto = true, label = '' } = options;
+  try {
+    const userCode = state.user?.user_code || storage.getUserCode() || 'guest';
+    const all = readAllCheckpoints(userCode);
+    const list = normalizeCheckpointList(all[String(campaignId)]);
+
+    const activeHero = (state.characters || []).find((c) => c.id === state.selectedCharacterId) || null;
+    const now = new Date();
+    const defaultLabel = isAuto
+      ? `Автосохранение • ${state.currentSceneCaption || state.currentCampaign?.name || 'Поход'}`
+      : label.trim() || `Костёр • ${state.currentSceneCaption || state.currentCampaign?.name || 'Поход'}`;
+
+    const snapshot = {
+      id: isAuto ? 'cp_auto' : `cp_${Date.now()}`,
+      label: defaultLabel,
+      isAuto: Boolean(isAuto),
+      savedAt: now.toISOString(),
+      selectedCharacterId: state.selectedCharacterId,
+      heroCurrentHp: state.heroCurrentHp,
+      heroInventorySnapshot: activeHero ? JSON.parse(JSON.stringify(activeHero.inventory || [])) : null,
+      heroAbilitiesSnapshot: activeHero ? JSON.parse(JSON.stringify(activeHero.abilities || [])) : null,
+      heroCustomAbilityImage: stripHeavyBase64(activeHero?.customAbilityImage),
+      heroCustomAbilityLabel: activeHero?.customAbilityLabel || null,
+      sceneHistory: compactSceneHistory(state.sceneHistory),
+      chatMessages: (state.chatMessages || []).slice(-80),
+      journalEntries: (state.journalEntries || []).slice(0, 40),
+      pendingCheck: state.pendingCheck || null,
+      initiativeOrder: state.initiativeOrder || [],
+      currentSceneImage: stripHeavyBase64(state.currentSceneImage),
+      currentSceneCaption: state.currentSceneCaption || '',
+      visitedLocations: (state.visitedLocations || []).slice(-20),
+      currentLocationName: state.currentLocationName || '',
+      sceneImages: compactSceneImages(state.sceneImages),
+      activeSceneImageId: state.activeSceneImageId || null,
+      activeEnemyVisual: state.activeEnemyVisual
+        ? { ...state.activeEnemyVisual, src: stripHeavyBase64(state.activeEnemyVisual.src) }
+        : null,
+    };
+
+    const nextList = isAuto
+      ? [snapshot, ...list.filter((c) => !c.isAuto)].slice(0, 12)
+      : [snapshot, ...list].slice(0, 12);
+
+    all[String(campaignId)] = nextList;
+    writeAllCheckpoints(userCode, all);
+    return snapshot;
+  } catch {
+    return null;
+  }
+}
+
+export function getCampaignCheckpointMeta(campaignId) {
+  const list = listCampaignCheckpoints(campaignId);
+  if (!list.length) return null;
+  return {
+    count: list.length,
+    latest: list[0],
+    savedAt: list[0].savedAt,
+    sceneHistory: list[0].sceneHistory || [],
+  };
+}
+
+export function restoreCampaignCheckpoint(campaignId, checkpointId = null) {
+  const list = listCampaignCheckpoints(campaignId);
+  const cp = checkpointId ? list.find((item) => item.id === checkpointId) : list[0];
+  if (!cp) {
+    state.sceneHistory = [];
+    state.chatMessages = [];
+    state.journalEntries = [];
+    state.heroCurrentHp = null;
+    state.pendingCheck = null;
+    state.initiativeOrder = [];
+    state.currentSceneImage = null;
+    state.currentSceneCaption = '';
+    state.visitedLocations = [];
+    state.currentLocationName = '';
+    state.sceneImages = [];
+    state.activeSceneImageId = null;
+    state.activeEnemyVisual = null;
+    return null;
+  }
+
+  if (cp.selectedCharacterId && (state.characters || []).some((c) => c.id === cp.selectedCharacterId)) {
+    state.selectedCharacterId = cp.selectedCharacterId;
+  }
+  state.heroCurrentHp = cp.heroCurrentHp ?? null;
+  state.sceneHistory = Array.isArray(cp.sceneHistory) ? JSON.parse(JSON.stringify(cp.sceneHistory)) : [];
+  state.chatMessages = Array.isArray(cp.chatMessages) ? JSON.parse(JSON.stringify(cp.chatMessages)) : [];
+  state.journalEntries = Array.isArray(cp.journalEntries) ? JSON.parse(JSON.stringify(cp.journalEntries)) : [];
+  state.pendingCheck = cp.pendingCheck ? JSON.parse(JSON.stringify(cp.pendingCheck)) : null;
+  state.initiativeOrder = Array.isArray(cp.initiativeOrder) ? JSON.parse(JSON.stringify(cp.initiativeOrder)) : [];
+  state.currentSceneImage = cp.currentSceneImage ?? null;
+  state.currentSceneCaption = cp.currentSceneCaption ?? '';
+  state.visitedLocations = Array.isArray(cp.visitedLocations) ? JSON.parse(JSON.stringify(cp.visitedLocations)) : [];
+  state.currentLocationName = cp.currentLocationName ?? '';
+  state.justDied = false;
+  state.sceneImages = Array.isArray(cp.sceneImages) ? JSON.parse(JSON.stringify(cp.sceneImages)) : [];
+  state.activeSceneImageId = cp.activeSceneImageId ?? null;
+  state.activeEnemyVisual = cp.activeEnemyVisual ? JSON.parse(JSON.stringify(cp.activeEnemyVisual)) : null;
+
+  // Восстановление инвентаря и способностей героя на момент чекпоинта (черты всегда фиксированы)
+  const activeHero = (state.characters || []).find((c) => c.id === state.selectedCharacterId);
+  if (activeHero) {
+    if (Array.isArray(cp.heroInventorySnapshot)) {
+      activeHero.inventory = JSON.parse(JSON.stringify(cp.heroInventorySnapshot));
+    }
+    if (Array.isArray(cp.heroAbilitiesSnapshot)) {
+      activeHero.abilities = JSON.parse(JSON.stringify(cp.heroAbilitiesSnapshot));
+    }
+    activeHero.customAbilityImage = cp.heroCustomAbilityImage ?? null;
+    activeHero.customAbilityLabel = cp.heroCustomAbilityLabel ?? null;
+  }
+
+  saveActiveSession();
+  return cp;
+}
+
+export function deleteCampaignCheckpointSlot(campaignId, checkpointId) {
+  if (!campaignId || !checkpointId) return [];
+  try {
+    const userCode = state.user?.user_code || storage.getUserCode() || 'guest';
+    const all = readAllCheckpoints(userCode);
+    const next = normalizeCheckpointList(all[String(campaignId)]).filter((c) => c.id !== checkpointId);
+    all[String(campaignId)] = next;
+    writeAllCheckpoints(userCode, all);
+    return next;
+  } catch {
+    return [];
+  }
+}
+
+export function deleteCampaignCheckpoint(campaignId) {
+  if (!campaignId) return;
+  try {
+    const userCode = state.user?.user_code || storage.getUserCode() || 'guest';
+    const all = readAllCheckpoints(userCode);
+    delete all[String(campaignId)];
+    writeAllCheckpoints(userCode, all);
+  } catch {
+    // ignore
+  }
+}
+
+export const SCENE_PALETTES = {
+  // Оригинальная палитра Грозовой крепости (не трогаем!)
+  castle: {
+    primary: '#c88b3a',
+    secondary: '#7a2828',
+    background: '#0b0d10',
+    papyrus: '#1f1b17',
+  },
+  // Храм Огня в лесу (DS1): мшистый изумруд и древнее золото
+  shrine: {
+    primary: '#93b874',
+    secondary: '#2d593e',
+    background: '#080d0a',
+    papyrus: '#151e18',
+  },
+  // Закат в Маджуле (DS2): тёплое янтарное золото и закатная терракота
+  majula: {
+    primary: '#e8a94e',
+    secondary: '#9c4324',
+    background: '#140f0b',
+    papyrus: '#251a12',
+  },
+  // Храм Огня Пепла (DS3): холодный пепельный сланец, серебро и винный багрянец
+  firelink3: {
+    primary: '#9eb4ca',
+    secondary: '#6b2535',
+    background: '#090b10',
+    papyrus: '#171a22',
+  },
+};
+
+export function getActiveScenePalette() {
+  return SCENE_PALETTES[state.heroScene] || SCENE_PALETTES.castle;
+}
+
+export function applyTheme() {
+  const sceneId = SCENE_PALETTES[state.heroScene] ? state.heroScene : 'castle';
+  const pal = SCENE_PALETTES[sceneId];
+  document.documentElement.dataset.scene = sceneId;
+  document.documentElement.style.setProperty('--primary', pal.primary);
+  document.documentElement.style.setProperty('--secondary', pal.secondary);
+  document.documentElement.style.setProperty('--background', pal.background);
+  document.documentElement.classList.add('dark');
+}

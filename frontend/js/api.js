@@ -1,0 +1,266 @@
+import { storage } from './state.js';
+
+const DEFAULT_TIMEOUT_MS = 15000;
+const MASTER_TIMEOUT_MS = 130000;
+
+/**
+ * @typedef {Object} MasterMeta
+ * @property {number} [hp]
+ * @property {number} [hp_delta]
+ * @property {number} [roll_sides]
+ * @property {string} [roll_reason]
+ * @property {number} [roll_dc]
+ * @property {Array<string|{name:string,equipped?:boolean,image?:string}>} [inventory_add]
+ * @property {Array<string>} [inventory_remove]
+ * @property {Array<string|{name:string,image?:string}>} [abilities_add]
+ * @property {Array<string>} [abilities_remove]
+ * @property {Array<{name:string,roll:number,is_current?:boolean}>|null} [initiative]
+ * @property {string|Array<string>} [journal]
+ * @property {string} [location]
+ * @property {string} [location_image]
+ * @property {string|null} [enemy_image]
+ * @property {string} [enemy_name]
+ * @property {boolean} [enemy_defeated]
+ * @property {string} [prop_image]
+ */
+
+let onUnauthorizedCb = null;
+
+export const api = {
+  BASE_URL: '/api',
+
+  /** @param {(() => void)|null} handler */
+  setUnauthorizedHandler(handler) {
+    onUnauthorizedCb = typeof handler === 'function' ? handler : null;
+  },
+
+  async fetchJSON(path, options = {}) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Нет подключения к сети.');
+    }
+
+    const url = this.BASE_URL + path;
+    const headers = { ...options.headers };
+    const userCode = storage.getUserCode();
+
+    if (userCode) {
+      headers['X-User-Code'] = userCode;
+    }
+
+    const timeoutMs = Number(options.timeoutMs || DEFAULT_TIMEOUT_MS);
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+    const fetchOptions = {
+      method: options.method || 'GET',
+      headers,
+      signal: controller ? controller.signal : undefined,
+    };
+
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      fetchOptions.body = JSON.stringify(options.body);
+    }
+
+    try {
+      const response = await fetch(url, fetchOptions);
+
+      if (response.status === 401 && path !== '/auth/login' && path !== '/auth/register') {
+        if (onUnauthorizedCb) onUnauthorizedCb();
+        throw new Error('Сессия истекла. Войдите в аккаунт заново.');
+      }
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ detail: response.statusText }));
+        throw new Error(errorData.detail || `HTTP ${response.status}`);
+      }
+
+      if (response.status === 204) return null;
+      return response.json();
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Превышено время ожидания ответа сервера (timeout).');
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  },
+
+  register: (username, email, password) =>
+    api.fetchJSON('/auth/register', { method: 'POST', body: { username, email, password } }),
+
+  login: (email, password) =>
+    api.fetchJSON('/auth/login', { method: 'POST', body: { email, password } }),
+
+  getMe: () => api.fetchJSON('/auth/me'),
+
+  getCampaigns: () => api.fetchJSON('/campaigns'),
+
+  getCampaignDetails: (campaignId) => api.fetchJSON(`/campaigns/${campaignId}`),
+
+  createCampaign: (name, tone, difficulty) =>
+    api.fetchJSON('/campaigns', { method: 'POST', body: { name, tone, difficulty } }),
+
+  addJournalEntry: (campaignId, role, content) =>
+    api.fetchJSON(`/campaigns/${campaignId}/journal`, {
+      method: 'POST',
+      body: { message: { role, content } },
+    }),
+
+  saveServerCheckpoint: (campaignId) =>
+    api.fetchJSON(`/campaigns/${campaignId}/checkpoint`, { method: 'POST' }),
+
+  deleteCampaign: (campaignId) =>
+    api.fetchJSON(`/campaigns/${campaignId}`, { method: 'DELETE' }),
+
+  updateProfile: (username) =>
+    api.fetchJSON('/users/profile', { method: 'PUT', body: { username } }),
+
+  updateAvatar: (avatar_url) =>
+    api.fetchJSON('/users/profile', { method: 'PUT', body: { avatar_url } }),
+
+  getUserSettings: () => api.fetchJSON('/users/settings'),
+
+  updateUserSettings: (theme, language) =>
+    api.fetchJSON('/users/settings', { method: 'PUT', body: { theme, language } }),
+
+  getAiCompletion: async (campaignId, messages, context = null, onToken = null) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Нет подключения к сети.');
+    }
+
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/x-ndjson, application/json',
+    };
+    const userCode = storage.getUserCode();
+    if (userCode) headers['X-User-Code'] = userCode;
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), MASTER_TIMEOUT_MS) : null;
+    const body = context ? { campaign_id: campaignId, messages, context } : { campaign_id: campaignId, messages };
+
+    try {
+      const response = await fetch(`${api.BASE_URL}/ai/complete`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: controller ? controller.signal : undefined,
+      });
+
+      if (response.status === 401) {
+        if (onUnauthorizedCb) onUnauthorizedCb();
+        throw new Error('Сессия истекла. Войдите в аккаунт заново.');
+      }
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ detail: response.statusText }));
+        throw new Error(errorData.detail || `HTTP ${response.status}`);
+      }
+
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      const isStream =
+        response.body &&
+        (contentType.includes('text/event-stream') ||
+          contentType.includes('application/x-ndjson') ||
+          contentType.includes('text/plain'));
+
+      // Обычный JSON-ответ (текущая реализация server/api/ai.py)
+      if (!isStream) {
+        return response.json();
+      }
+
+      // Потоковый ответ (SSE / NDJSON) — обновляем текст сцены по словам в реальном времени
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let fullText = '';
+      let finalMeta = null;
+      let finalImage = null;
+      let finalImages = null;
+
+      const stripTrailingMetaBlock = (raw) => {
+        const idx = raw.indexOf('```json');
+        return idx >= 0 ? raw.slice(0, idx).trimEnd() : raw;
+      };
+
+      const processLine = (line) => {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith(':')) return;
+        const payloadStr = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed;
+        if (!payloadStr || payloadStr === '[DONE]') return;
+
+        try {
+          const obj = JSON.parse(payloadStr);
+          const chunk = obj.token ?? obj.delta ?? obj.chunk ?? obj.response ?? '';
+          if (typeof chunk === 'string' && chunk) {
+            fullText += chunk;
+            if (onToken) onToken(stripTrailingMetaBlock(fullText));
+          } else if (typeof obj.text === 'string' && obj.done) {
+            fullText = obj.text;
+            if (onToken) onToken(stripTrailingMetaBlock(fullText));
+          }
+          if (obj.meta && typeof obj.meta === 'object') finalMeta = obj.meta;
+          if (obj.image) finalImage = obj.image;
+          if (Array.isArray(obj.images)) finalImages = obj.images;
+        } catch {
+          // Если сервер шлёт чистый текстовый поток без JSON-обёртки
+          fullText += payloadStr;
+          if (onToken) onToken(stripTrailingMetaBlock(fullText));
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+        lines.forEach(processLine);
+      }
+      if (buffer.trim()) processLine(buffer);
+
+      // Если сервер слал сырой текст модели с ```json ... ``` блоком в конце — вырезаем meta
+      let cleanText = fullText;
+      if (!finalMeta) {
+        const m = fullText.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+        if (m) {
+          cleanText = fullText.replace(m[0], '').trim();
+          try {
+            finalMeta = JSON.parse(m[1]);
+          } catch {
+            // ignore malformed meta
+          }
+        }
+      }
+
+      return {
+        text: cleanText.trim(),
+        meta: finalMeta,
+        image: finalImage,
+        images: finalImages,
+      };
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Превышено время ожидания ответа сервера (timeout).');
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  },
+
+  createRoom: (isPublic, name) =>
+    api.fetchJSON('/rooms', { method: 'POST', body: { is_public: isPublic, name } }),
+
+  joinRoom: (roomCode) =>
+    api.fetchJSON('/rooms/join', { method: 'POST', body: { room_code: roomCode } }),
+
+  getRoomDetails: (roomCode) => api.fetchJSON(`/rooms/${roomCode}`),
+
+  getPublicRooms: () => api.fetchJSON('/rooms/public'),
+
+  rollDice: (sides) =>
+    api.fetchJSON('/dice/roll', { method: 'POST', body: { sides } }),
+};
