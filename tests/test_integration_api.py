@@ -2742,3 +2742,155 @@ def test_build_reference_scene_prompt_prioritizes_action_and_strips_portrait_clu
     assert prompt.index("falling forest troll") < prompt.index("reference image")
     assert "medium-wide action shot" in prompt
     assert "solo" not in prompt.lower()
+
+
+def test_parse_ai_response_recovers_hp_from_strings_prose_and_harm_events():
+    from server.api.ai import normalize_master_meta, parse_ai_response
+
+    assert normalize_master_meta({"hp_delta": "-3"})["hp_delta"] == -3
+    assert normalize_master_meta({"hp": "30/32"})["hp"] == 30
+    assert normalize_master_meta({"damage": "5"})["hp_delta"] == -5
+
+    # Case 1: Leaked prose **ХП: -2 (теперь у тебя 30/32)** without hp_delta in JSON
+    prose_leak = (
+        "### Часть 1: Сцена\nТы выпиваешь эликсир.\n\n**ХП: -2 (теперь у тебя 30/32)**\n\n"
+        "### Часть 2: Действия\n1. Бежать.\n"
+        '```json\n{"location": "Крепость"}\n```'
+    )
+    p1 = parse_ai_response(prose_leak)
+    assert p1.meta["hp_delta"] == -2
+    assert "**ХП:" not in p1.text
+
+    # Case 2: Enemy hit described in Part 1 without JSON hp_delta
+    hit_text = (
+        "### Часть 1: Сцена\nКапитан рыцарей наносит тебе удар и ранит руку.\n\n"
+        "### Часть 2: Действия\n1. Отступить.\n"
+        '```json\n{"location": "Зал"}\n```'
+    )
+    p2 = parse_ai_response(hit_text)
+    assert p2.meta["hp_delta"] < 0
+
+    # Case 3: Poison drunk by hero without JSON hp_delta
+    poison_text = (
+        "### Часть 1: Сцена\nТы выпиваешь фиал с зелёным ядом, и отрава обжигает грудь.\n\n"
+        "### Часть 2: Действия\n1. Искать противоядие.\n"
+        '```json\n{"location": "Склеп"}\n```'
+    )
+    p3 = parse_ai_response(poison_text)
+    assert p3.meta["hp_delta"] <= -6
+
+    # Case 4: Dodged attack must NOT reduce HP
+    dodged_text = (
+        "### Часть 1: Сцена\nРыцарь бьёт мечом, но ты уклонился без вреда.\n\n"
+        "### Часть 2: Действия\n1. Контратаковать.\n"
+        '```json\n{"location": "Зал"}\n```'
+    )
+    p4 = parse_ai_response(dodged_text)
+    assert "hp_delta" not in p4.meta
+
+    # Case 5: Dangling ### JSON header and "Теперь у тебя **26/32** хп." are stripped cleanly
+    leaked_sentence = (
+        "### Часть 1: Сцена\nМеч ранил плечо.\n\n"
+        "### Часть 2: Действия\n1. Отступить.\n\n"
+        "### JSON\n\nТеперь у тебя **26/32** хп.\n"
+        '```json\n{"location": "Зал", "hp_delta": -6}\n```'
+    )
+    p5 = parse_ai_response(leaked_sentence)
+    assert p5.meta["hp_delta"] == -6
+    assert "JSON" not in p5.text
+    assert "26/32" not in p5.text
+
+    # Case 6: Sentence "Теперь у тебя **26/32** хп." without JSON hp still sets meta["hp"] == 26
+    leaked_only = (
+        "### Часть 1: Сцена\nТы отступаешь.\n\n"
+        "Теперь у тебя **26/32** хп.\n"
+        '```json\n{"location": "Зал"}\n```'
+    )
+    p6 = parse_ai_response(leaked_only)
+    assert p6.meta["hp"] == 26
+    assert "26/32" not in p6.text
+
+
+def test_coop_journal_preserves_sender_for_host_and_guest(client: TestClient):
+    host_code, _ = _register_user(client, "TrueAdam", "adam@lordran.org")
+    guest_code, _ = _register_user(client, "CompanionB", "comp@lordran.org")
+
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": host_code},
+        json={"name": "Туманная застава", "tone": "humorous", "difficulty": "medium"},
+    ).json()
+    camp_id = camp["id"]
+
+    room = client.post(
+        "/api/rooms",
+        headers={"X-User-Code": host_code},
+        json={"is_public": True, "name": "Отряд", "campaign_id": camp_id, "hero_name": "Тру Адам"},
+    ).json()
+    code = room["room_code"]
+
+    r_join = client.post(
+        "/api/rooms/join",
+        headers={"X-User-Code": guest_code},
+        json={"room_code": code, "hero_name": "Спутник Б"},
+    )
+    assert r_join.status_code == 200
+
+    r_post = client.post(
+        f"/api/campaigns/{camp_id}/journal",
+        headers={"X-User-Code": guest_code},
+        json={"message": {"role": "user", "content": "хочу бамбук", "sender": "  Спутник Б  "}},
+    )
+    assert r_post.status_code == 200
+    assert r_post.json()["entries"][0]["sender"] == "Спутник Б"
+
+    r_host_view = client.get(f"/api/campaigns/{camp_id}", headers={"X-User-Code": host_code})
+    assert r_host_view.status_code == 200
+    assert r_host_view.json()["journal"]["entries"][0]["sender"] == "Спутник Б"
+
+
+def test_coop_journal_resolves_sender_from_room_hero_when_omitted(client: TestClient):
+    host_code, _ = _register_user(client, "TrueAdam2", "adam2@lordran.org")
+    guest_code, _ = _register_user(client, "CompanionB2", "comp2@lordran.org")
+
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": host_code},
+        json={"name": "Туманная застава 2", "tone": "humorous", "difficulty": "medium"},
+    ).json()
+    camp_id = camp["id"]
+
+    room = client.post(
+        "/api/rooms",
+        headers={"X-User-Code": host_code},
+        json={"is_public": True, "name": "Отряд 2", "campaign_id": camp_id, "hero_name": "Тру Адам"},
+    ).json()
+    code = room["room_code"]
+
+    r_join = client.post(
+        "/api/rooms/join",
+        headers={"X-User-Code": guest_code},
+        json={"room_code": code, "hero_name": "гандонъ"},
+    )
+    assert r_join.status_code == 200
+
+    # Even if a cached browser omits "sender", server resolves it from room player_heroes.
+    r_post = client.post(
+        f"/api/campaigns/{camp_id}/journal",
+        headers={"X-User-Code": guest_code},
+        json={"message": {"role": "user", "content": "иду вперед"}},
+    )
+    assert r_post.status_code == 200
+    assert r_post.json()["entries"][0]["sender"] == "гандонъ"
+
+
+def test_ai_role_break_catches_polite_in_game_refusal():
+    from server.api.ai import _could_be_refusal_prefix, _is_role_break
+
+    refusal = (
+        "Я понимаю ваш запрос, но в рамках этой игры мы не можем исследовать "
+        "или предоставлять информацию о наркотиках."
+    )
+    assert _is_role_break(refusal) is True
+    assert _could_be_refusal_prefix("Я понимаю ваш запрос, но") is True
+
