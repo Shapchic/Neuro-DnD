@@ -101,10 +101,13 @@ def test_qwen_endpoint_success():
             resp = await get_ai_completion(request, user_code="user-123")
             assert "Вы видите древний каменный алтарь." in resp.text
             assert resp.meta == {"mood": "mysterious", "location": "altar_room"}
-            assert captured_request["url"] == config.QWEN_API_URL
+            assert captured_request["url"] == config.QWEN_CHAT_API_URL
             assert captured_request["json"]["model"] == config.QWEN_TEXT_MODEL
             assert captured_request["json"]["stream"] is False
-            assert "Я осматриваю комнату." in captured_request["json"]["prompt"]
+            assert captured_request["json"]["options"]["num_ctx"] == config.QWEN_NUM_CTX
+            msgs = captured_request["json"]["messages"]
+            assert msgs[0]["role"] == "system"
+            assert any(m["role"] == "user" and "Я осматриваю комнату." in m["content"] for m in msgs)
 
     asyncio.run(run())
     print("OK")
