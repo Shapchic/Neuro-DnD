@@ -26,6 +26,29 @@ const MASTER_TIMEOUT_MS = 130000;
 
 let onUnauthorizedCb = null;
 
+export function formatApiErrorDetail(detail, fallback = 'Request failed') {
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object') {
+          const field = Array.isArray(item.loc)
+            ? item.loc.filter((seg) => seg !== 'body').join('.')
+            : '';
+          const msg = item.msg || JSON.stringify(item);
+          return field ? `${field}: ${msg}` : msg;
+        }
+        return String(item ?? '');
+      })
+      .filter(Boolean);
+    return parts.length > 0 ? parts.join('; ') : fallback;
+  }
+  if (detail && typeof detail === 'object') {
+    return detail.msg || detail.message || JSON.stringify(detail);
+  }
+  return detail ? String(detail) : fallback;
+}
+
 export const api = {
   BASE_URL: '/api',
 
@@ -72,7 +95,9 @@ export const api = {
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({ detail: response.statusText }));
-        throw new Error(errorData.detail || `HTTP ${response.status}`);
+        const apiErr = new Error(formatApiErrorDetail(errorData?.detail, `HTTP ${response.status}`));
+        apiErr.status = response.status;
+        throw apiErr;
       }
 
       if (response.status === 204) return null;
@@ -102,6 +127,9 @@ export const api = {
   createCampaign: (name, tone, difficulty) =>
     api.fetchJSON('/campaigns', { method: 'POST', body: { name, tone, difficulty } }),
 
+  updateCampaign: (campaignId, payload) =>
+    api.fetchJSON(`/campaigns/${campaignId}`, { method: 'PATCH', body: payload }),
+
   addJournalEntry: (campaignId, role, content) =>
     api.fetchJSON(`/campaigns/${campaignId}/journal`, {
       method: 'POST',
@@ -116,6 +144,11 @@ export const api = {
 
   listServerCheckpoints: (campaignId) =>
     api.fetchJSON(`/campaigns/${campaignId}/checkpoints`),
+
+  restoreServerCheckpoint: (campaignId, checkpointId) =>
+    api.fetchJSON(`/campaigns/${campaignId}/checkpoints/${checkpointId}/restore`, {
+      method: 'POST',
+    }),
 
   deleteServerCheckpoint: (campaignId, checkpointId) =>
     api.fetchJSON(`/campaigns/${campaignId}/checkpoints/${checkpointId}`, {
@@ -192,7 +225,9 @@ export const api = {
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({ detail: response.statusText }));
-        throw new Error(errorData.detail || `HTTP ${response.status}`);
+        const apiErr = new Error(formatApiErrorDetail(errorData?.detail, `HTTP ${response.status}`));
+        apiErr.status = response.status;
+        throw apiErr;
       }
 
       const contentType = (response.headers.get('content-type') || '').toLowerCase();
@@ -217,8 +252,8 @@ export const api = {
       let finalImages = null;
 
       const stripTrailingMetaBlock = (raw) => {
-        const idx = raw.indexOf('```json');
-        return idx >= 0 ? raw.slice(0, idx).trimEnd() : raw;
+        const m = raw.match(/```(?:[ \t]*json)?[ \t]*(?:\r?\n[ \t]*\{|\{)/i);
+        return m ? raw.slice(0, m.index).trimEnd() : raw;
       };
 
       const processLine = (line) => {
@@ -265,10 +300,10 @@ export const api = {
       }
       if (buffer.trim()) processLine(buffer);
 
-      // Если сервер слал сырой текст модели с ```json ... ``` блоком в конце — вырезаем meta
+      // Если сервер слал сырой текст модели с ```json / ``` блоком в конце — вырезаем meta
       let cleanText = fullText;
       if (!finalMeta) {
-        const m = fullText.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+        const m = fullText.match(/```(?:[ \t]*json)?[ \t]*\r?\n?([\s\S]*?)\r?\n?[ \t]*```/i);
         if (m) {
           cleanText = fullText.replace(m[0], '').trim();
           try {
@@ -295,10 +330,15 @@ export const api = {
     }
   },
 
-  createRoom: (isPublic, name, heroMeta = null) =>
+  createRoom: (isPublic, name, heroMeta = null, campaignId = null) =>
     api.fetchJSON('/rooms', {
       method: 'POST',
-      body: { is_public: isPublic, name, ...(heroMeta || {}) },
+      body: {
+        is_public: isPublic,
+        name,
+        ...(campaignId ? { campaign_id: campaignId } : {}),
+        ...(heroMeta || {}),
+      },
     }),
 
   joinRoom: (roomCode, heroMeta = null) =>
@@ -314,10 +354,16 @@ export const api = {
   toggleRoomReady: (roomCode, payload = {}) =>
     api.fetchJSON(`/rooms/${roomCode}/ready`, { method: 'POST', body: payload }),
 
-  sendRoomChat: (roomCode, text, sender = null) =>
+  startRoomGame: (roomCode, heroMeta = null) =>
+    api.fetchJSON(`/rooms/${roomCode}/start`, { method: 'POST', body: heroMeta || {} }),
+
+  syncRoomState: (roomCode, payload = {}) =>
+    api.fetchJSON(`/rooms/${roomCode}/state`, { method: 'POST', body: payload }),
+
+  sendRoomChat: (roomCode, text, sender = null, channel = 'lobby') =>
     api.fetchJSON(`/rooms/${roomCode}/chat`, {
       method: 'POST',
-      body: sender ? { text, sender } : { text },
+      body: { text, ...(sender ? { sender } : {}), channel },
     }),
 
   leaveRoom: (roomCode) =>

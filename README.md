@@ -27,11 +27,16 @@ Neuro D&D - это настольная ролевая игра на базе AI
     ```ini
     QWEN_API_URL=http://100.126.92.69:11434/api/generate
     QWEN_TEXT_MODEL=qwen-text
-    QWEN_IMAGE_MODEL=qwen_image_2.1_turbo_Q4_K_M.gguf
     QWEN_TIMEOUT=120.0
+    COMFYUI_SERVER_ADDRESS=mrskele.tail5c1221.ts.net
+    COMFYUI_API_URL=https://mrskele.tail5c1221.ts.net
+    COMFYUI_FALLBACK_IP=100.126.92.69
+    COMFYUI_TIMEOUT=180.0
+    QWEN_IMAGE_MODEL=qwen_image_2.1_turbo_Q4_K_M.gguf
     MAX_CONCURRENT_TEXT_GENERATIONS=2
     MAX_CONCURRENT_IMAGE_GENERATIONS=1
     ENABLE_IMAGE_CACHE=true
+    IMAGE_CACHE_INDEX_FILE=data/cache/image_cache_index.json
     MAX_IMAGE_CACHE_MB=1024
     ```
 
@@ -130,5 +135,5 @@ Neuro D&D - это настольная ролевая игра на базе AI
 
 - Каждая роль имеет четкую зону ответственности без пересечений
 - Взаимодействие между ролями происходит через API контракты
-- Тестирование проводится вручную каждым разработчиком в своей зоне
+- Автоматическое тестирование выполняется через `pytest -v` и браузерные unit-тесты `frontend/tests/test.html`, а также ручную проверку E2E-сценариев в своей зоне
 - Коммиты делаются в отдельные ветки с префиксами: `game/`, `images/`, `frontend/`, `backend/`

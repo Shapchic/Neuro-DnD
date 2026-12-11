@@ -84,6 +84,11 @@ def resolve_local_image_path(image_url: Optional[str]) -> Optional[Path]:
     return None
 
 
+async def resolve_local_image_path_async(image_url: Optional[str]) -> Optional[Path]:
+    """Non-blocking wrapper around resolve_local_image_path for async endpoints."""
+    return await asyncio.to_thread(resolve_local_image_path, image_url)
+
+
 def _build_reference_scene_prompt(
     scene_desc: str,
     style_prefix: str = "",
@@ -146,9 +151,17 @@ async def generate_cached_image_asset(
     neg = negative_prompt if negative_prompt is not None else DEFAULT_NEGATIVE_PROMPT
     effective_seed = seed if seed is not None else 0
 
+    ref_hash: Optional[str] = None
     ref_hash_prefix = ""
-    if reference_image_path and reference_image_path.exists() and reference_image_path.is_file():
-        ref_hash_prefix = f"[ref:{comfy_image._file_sha256(reference_image_path)[:16]}] "
+    if reference_image_path:
+        def _read_ref_hash() -> Optional[str]:
+            if reference_image_path.exists() and reference_image_path.is_file():
+                return comfy_image._file_sha256(reference_image_path)
+            return None
+
+        ref_hash = await asyncio.to_thread(_read_ref_hash)
+        if ref_hash:
+            ref_hash_prefix = f"[ref:{ref_hash[:16]}] "
     cache_prompt = f"{ref_hash_prefix}{prompt}" if ref_hash_prefix else prompt
 
     cached = await asyncio.to_thread(
@@ -190,9 +203,11 @@ async def generate_cached_image_asset(
             "output_dir": config.IMAGES_DIR,
             "filename_prefix": filename_prefix,
             "timeout": config.COMFYUI_TIMEOUT,
+            "check_cache": False,
         }
-        if reference_image_path and reference_image_path.exists() and reference_image_path.is_file():
+        if ref_hash and await asyncio.to_thread(reference_image_path.is_file):
             gen_kwargs["reference_image_path"] = reference_image_path
+            gen_kwargs["reference_image_hash"] = ref_hash
 
         paths = await asyncio.to_thread(comfy_image.generate_image, **gen_kwargs)
         if not paths:
@@ -225,7 +240,7 @@ async def try_generate_scene_asset(
         "ability": "Dark fantasy RPG magic spell or combat skill illustration, glowing embers",
     }.get(kind, "Dark fantasy RPG scene illustration")
 
-    ref_path = resolve_local_image_path(hero_avatar_url) if (hero_in_scene and kind == "location") else None
+    ref_path = await resolve_local_image_path_async(hero_avatar_url) if (hero_in_scene and kind == "location") else None
     neg_prompt: Optional[str] = None
 
     if ref_path:
@@ -304,7 +319,7 @@ async def generate_scene_image(
         raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
 
     ref_path = (
-        resolve_local_image_path(request.hero_avatar_url)
+        await resolve_local_image_path_async(request.hero_avatar_url)
         if (request.kind == "location" and request.hero_in_scene is not False)
         else None
     )

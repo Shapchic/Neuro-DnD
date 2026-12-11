@@ -11,10 +11,10 @@ venv/
 .vscode/
 .idea/
 
-# Data files (optional, but good practice for a public repo)
-# data/users/
-# data/rooms.json
-# data/index.json
+# Data files
+data/users/
+data/rooms.json
+data/index.json
 data/images/*
 !data/images/.gitkeep
 data/cache/

@@ -11,6 +11,7 @@ import {
   saveCampaignCheckpoint,
   restoreCampaignCheckpoint,
   deleteCampaignCheckpoint,
+  deleteCampaignCheckpointSlot,
   listCampaignCheckpoints,
   buildCheckpointPayload,
   mergeServerCheckpoints,
@@ -35,6 +36,7 @@ import {
   generateCurrentSceneIllustration,
   sendAction,
   sendChatMessage,
+  syncGameMessagesFromRoom,
   getActiveHero,
   recordVisitedLocation,
   renderHeroInventoryMarkup,
@@ -49,6 +51,7 @@ import {
 import {
   openImageLightbox,
   bindSceneImageEvents,
+  pushSceneImage,
   updateSceneImageHost,
 } from './image_display.js';
 import {
@@ -124,6 +127,7 @@ function getPageFromHash() {
 }
 
 let lobbyPollTimer = null;
+let activeUpdateGamePanels = null;
 
 function stopLobbyPolling() {
   if (lobbyPollTimer) {
@@ -132,14 +136,186 @@ function stopLobbyPolling() {
   }
 }
 
+function resetCampaignSessionState() {
+  state.chatMessages = [];
+  state.journalEntries = [];
+  state.pendingCheck = null;
+  state.initiativeOrder = [];
+  state.diceRoll = null;
+  state.heroCurrentHp = null;
+  state.currentSceneImage = null;
+  state.currentSceneCaption = '';
+  state.visitedLocations = [];
+  state.currentLocationName = '';
+  state.justDied = false;
+  state.sceneImages = [];
+  state.activeSceneImageId = null;
+  state.activeEnemyVisual = null;
+  state.sceneHistory = [];
+}
+
+function isPlayerReadyInRoom(room) {
+  if (!room) return false;
+  if (Array.isArray(room.players_info)) {
+    const me = room.players_info.find((p) => p && p.is_me);
+    if (me) return Boolean(me.ready);
+  }
+  if (room.my_player_id && Array.isArray(room.ready_players)) {
+    return room.ready_players.includes(room.my_player_id);
+  }
+  return false;
+}
+
 function getActiveHeroRoomMeta() {
   const hero = getActiveHero();
   if (!hero) return null;
+  const maxHp = computeMaxHp(hero.classId, hero.stats);
+  const curHp = state.heroCurrentHp !== null ? Math.max(0, Math.min(maxHp, state.heroCurrentHp)) : maxHp;
   return {
     hero_name: hero.name || null,
     hero_class: getClassName(hero.classId),
     avatar_url: hero.avatarUrl || null,
+    hp: curHp,
+    max_hp: maxHp,
   };
+}
+
+function applySharedRoomSceneState(room, isRollback = false) {
+  const ss = room?.scene_state;
+  if (!ss || typeof ss !== 'object') return false;
+  let changed = false;
+
+  if (Object.prototype.hasOwnProperty.call(ss, 'scene_caption')) {
+    const nextCaption = ss.scene_caption || '';
+    if (nextCaption !== state.currentSceneCaption) {
+      state.currentSceneCaption = nextCaption;
+      changed = true;
+    }
+  }
+  const hasVisitedList = Array.isArray(ss.visited_locations);
+  if (hasVisitedList) {
+    const cleanedVisited = ss.visited_locations
+      .filter((loc) => loc && typeof loc === 'object' && String(loc.name || '').trim())
+      .slice(-20)
+      .map((loc) => ({
+        name: String(loc.name).trim(),
+        time: loc.time || '',
+        visits: Number(loc.visits) || 1,
+      }));
+    if (JSON.stringify(cleanedVisited) !== JSON.stringify(state.visitedLocations || [])) {
+      state.visitedLocations = cleanedVisited;
+      changed = true;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(ss, 'location_name')) {
+    const nextLoc = ss.location_name || '';
+    if (nextLoc) {
+      if (hasVisitedList) {
+        if (nextLoc !== state.currentLocationName) {
+          state.currentLocationName = nextLoc;
+          changed = true;
+        }
+      } else if (isRollback) {
+        const list = Array.isArray(state.visitedLocations) ? state.visitedLocations : [];
+        const matchIdx = list.findIndex((loc) => String(loc?.name || '').toLowerCase() === nextLoc.toLowerCase());
+        const trimmed = matchIdx >= 0
+          ? list.slice(0, matchIdx + 1)
+          : [{ name: nextLoc, time: '', visits: 1 }];
+        if (nextLoc !== state.currentLocationName || JSON.stringify(trimmed) !== JSON.stringify(list)) {
+          state.visitedLocations = trimmed;
+          state.currentLocationName = nextLoc;
+          changed = true;
+        }
+      } else if (nextLoc !== state.currentLocationName) {
+        recordVisitedLocation(nextLoc);
+        changed = true;
+      }
+    } else if (state.currentLocationName || (state.visitedLocations && state.visitedLocations.length > 0)) {
+      state.currentLocationName = '';
+      state.visitedLocations = [];
+      changed = true;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(ss, 'scene_image')) {
+    const nextImg = ss.scene_image || null;
+    if (nextImg) {
+      if (nextImg !== state.currentSceneImage) {
+        pushSceneImage({
+          src: nextImg,
+          type: 'location',
+          title: ss.location_name || ss.scene_caption || 'Сцена',
+        });
+        state.currentSceneImage = nextImg;
+        changed = true;
+      }
+    } else if (state.currentSceneImage || (state.sceneImages && state.sceneImages.length > 0) || state.activeSceneImageId) {
+      state.currentSceneImage = null;
+      state.activeSceneImageId = null;
+      state.sceneImages = [];
+      changed = true;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(ss, 'active_enemy')) {
+    const nextEnemy = ss.active_enemy || null;
+    if (JSON.stringify(nextEnemy) !== JSON.stringify(state.activeEnemyVisual || null)) {
+      state.activeEnemyVisual = nextEnemy;
+      changed = true;
+    }
+  }
+  if (Array.isArray(ss.initiative) && JSON.stringify(ss.initiative) !== JSON.stringify(state.initiativeOrder || [])) {
+    state.initiativeOrder = ss.initiative;
+    changed = true;
+  }
+  if (Object.prototype.hasOwnProperty.call(ss, 'pending_check')) {
+    const nextCheck = ss.pending_check || null;
+    if (JSON.stringify(nextCheck) !== JSON.stringify(state.pendingCheck || null)) {
+      state.pendingCheck = nextCheck;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+async function hydrateCampaignFromServer(campaignId, replaceHistory = false) {
+  if (!campaignId) return null;
+  const details = await api.getCampaignDetails(campaignId);
+  if (details?.meta) {
+    state.currentCampaign = details.meta;
+  }
+  const entries = Array.isArray(details?.journal?.entries) ? details.journal.entries : [];
+  const mapped = entries.map((m) => ({
+    role: m.role,
+    content: m.content,
+    time: m.timestamp
+      ? new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : '',
+  }));
+
+  if (replaceHistory) {
+    const prevByIdx = new Map();
+    (state.sceneHistory || []).forEach((item, idx) => {
+      if (item?.image) prevByIdx.set(idx, item);
+    });
+    state.sceneHistory = mapped.map((item, idx) => {
+      const prev = prevByIdx.get(idx);
+      const keepImg = prev && prev.role === item.role && prev.content === item.content ? prev.image : null;
+      return keepImg ? { ...item, image: keepImg } : item;
+    });
+    return details;
+  }
+
+  const localNonSystem = (state.sceneHistory || []).filter((h) => h.role !== 'system');
+  if (mapped.length > localNonSystem.length) {
+    const imgByIdx = new Map();
+    (state.sceneHistory || []).forEach((item, idx) => {
+      if (item?.image) imgByIdx.set(idx, item.image);
+    });
+    state.sceneHistory = mapped.map((item, idx) => ({
+      ...item,
+      image: imgByIdx.get(idx) || null,
+    }));
+  }
+  return details;
 }
 
 function renderLobbyChatRows(chatBox, messages) {
@@ -182,68 +358,175 @@ function applyLobbyReadyUi() {
 
   const startBtn = qs('#startGame');
   if (startBtn) {
-    startBtn.disabled = !state.isLobbyReady;
-    startBtn.classList.toggle('opacity-45', !state.isLobbyReady);
-    startBtn.classList.toggle('cursor-not-allowed', !state.isLobbyReady);
+    const room = state.currentRoom;
+    const isRoomHost =
+      !room ||
+      Boolean(room.is_host) ||
+      Boolean(room.host_player_id && room.host_player_id === room.my_player_id);
+    const canStart = isRoomHost ? Boolean(state.isLobbyReady) : Boolean(room?.started);
+    startBtn.disabled = !canStart;
+    startBtn.textContent = isRoomHost
+      ? t('startGame')
+      : room?.started
+      ? t('startGame')
+      : 'Ожидание хоста...';
+    startBtn.classList.toggle('opacity-45', !canStart);
+    startBtn.classList.toggle('cursor-not-allowed', !canStart);
   }
 }
 
 async function pollLobbyRoom(notifyManual = false) {
-  if (state.currentPage !== 'lobby' || !state.currentRoom?.room_code) {
+  const activePage = state.currentPage;
+  if ((activePage !== 'lobby' && activePage !== 'game') || !state.currentRoom?.room_code) {
     stopLobbyPolling();
     return;
   }
   if (!notifyManual && document.hidden) return;
 
   try {
+    const prevRoom = state.currentRoom;
     const prevSig = JSON.stringify({
-      players: state.currentRoom.players || [],
-      ready: state.currentRoom.ready_players || [],
-      info: state.currentRoom.players_info || [],
-      msgs: state.currentRoom.messages || [],
+      players: prevRoom.players || [],
+      ready: prevRoom.ready_players || [],
+      info: prevRoom.players_info || [],
+      msgs: prevRoom.messages || [],
+      started: Boolean(prevRoom.started),
+      rev: Number(prevRoom.campaign_rev || 0),
     });
-    const prevCount = (state.currentRoom.players || []).length;
-    const fresh = await api.getRoomDetails(state.currentRoom.room_code);
+    const prevCount = (prevRoom.players || []).length;
+    const prevRev = Number(prevRoom.campaign_rev || 0);
+    const prevSceneSig = JSON.stringify(prevRoom.scene_state || {});
+    const prevPlayersInfoSig = JSON.stringify(prevRoom.players_info || []);
+
+    const fresh = await api.getRoomDetails(prevRoom.room_code);
     if (!fresh) return;
 
     state.currentRoom = fresh;
-    if (state.user?.user_code && Array.isArray(fresh.ready_players)) {
-      state.isLobbyReady = fresh.ready_players.includes(state.user.user_code);
-    }
+    state.isLobbyReady = isPlayerReadyInRoom(fresh);
 
-    const nextSig = JSON.stringify({
-      players: fresh.players || [],
-      ready: fresh.ready_players || [],
-      info: fresh.players_info || [],
-      msgs: fresh.messages || [],
-    });
-    const nextCount = (fresh.players || []).length;
-
-    if (nextSig !== prevSig || notifyManual) {
-      applyLobbyReadyUi();
-      const cnt = qs('#lobbyPlayersCount');
-      if (cnt) cnt.textContent = String(nextCount);
-
-      if (Array.isArray(fresh.messages)) {
-        state.lobbyMessages = fresh.messages.map((m) => ({
-          sender: m.sender || m.username || t('companionWord'),
-          text: m.text || m.content || '',
-          timestamp: m.timestamp || '',
-        }));
-        renderLobbyChatRows(qs('#lobbyChatBox'), state.lobbyMessages);
+    if (activePage === 'lobby') {
+      if (!fresh.is_host && fresh.started) {
+        const activeHero = getActiveHero();
+        if (state.heroCurrentHp === null) {
+          state.heroCurrentHp = activeHero ? computeMaxHp(activeHero.classId, activeHero.stats) : 20;
+        }
+        if (fresh.campaign_id) {
+          await hydrateCampaignFromServer(fresh.campaign_id, state.sceneHistory.length === 0).catch(() => {});
+        }
+        applySharedRoomSceneState(fresh);
+        syncGameMessagesFromRoom(fresh);
+        if (state.user) {
+          api.syncRoomState(fresh.room_code, getActiveHeroRoomMeta() || {}).catch(() => {});
+        }
+        sound.playChime();
+        showToast('Хост начал поход!', 'success', 2600);
+        go('game');
+        return;
       }
 
+      if (!fresh.is_host && fresh.campaign_id && state.currentCampaign?.id === fresh.campaign_id) {
+        const details = await api.getCampaignDetails(fresh.campaign_id).catch(() => null);
+        if (details?.meta) {
+          state.currentCampaign = details.meta;
+          const toneTag = qs('#lobbyToneTag');
+          const diffTag = qs('#lobbyDiffTag');
+          const toneSel = qs('#lobbyTone');
+          const diffSel = qs('#lobbyDifficulty');
+          if (toneTag && details.meta.tone) toneTag.textContent = t(details.meta.tone);
+          if (diffTag && details.meta.difficulty) diffTag.textContent = t(details.meta.difficulty);
+          if (toneSel && details.meta.tone) toneSel.value = details.meta.tone;
+          if (diffSel && details.meta.difficulty) diffSel.value = details.meta.difficulty;
+        }
+      }
+
+      const nextSig = JSON.stringify({
+        players: fresh.players || [],
+        ready: fresh.ready_players || [],
+        info: fresh.players_info || [],
+        msgs: fresh.messages || [],
+        started: Boolean(fresh.started),
+        rev: Number(fresh.campaign_rev || 0),
+      });
+      const nextCount = (fresh.players || []).length;
+
+      if (nextSig !== prevSig || notifyManual) {
+        applyLobbyReadyUi();
+        const cnt = qs('#lobbyPlayersCount');
+        if (cnt) cnt.textContent = String(nextCount);
+
+        if (Array.isArray(fresh.messages)) {
+          state.lobbyMessages = fresh.messages.map((m) => ({
+            sender: m.sender || m.username || t('companionWord'),
+            text: m.text || m.content || '',
+            timestamp: m.timestamp || '',
+          }));
+          renderLobbyChatRows(qs('#lobbyChatBox'), state.lobbyMessages);
+        }
+
+        saveActiveSession();
+
+        if (nextCount > prevCount) {
+          sound.playSelect();
+          showToast('К костру присоединился новый путник!', 'success', 2600);
+        } else if (notifyManual) {
+          showToast('Состав отряда обновлён.', 'info', 1800);
+        }
+      }
+      return;
+    }
+
+    // Синхронизация игрового экрана (чат отряда, HP игроков, ходы и сцена)
+    let needsGamePanelRefresh = syncGameMessagesFromRoom(fresh);
+    if (JSON.stringify(fresh.players_info || []) !== prevPlayersInfoSig) {
+      needsGamePanelRefresh = true;
+    }
+    if (!state.isRolling && JSON.stringify(fresh.scene_state || {}) !== prevSceneSig) {
+      if (applySharedRoomSceneState(fresh)) {
+        needsGamePanelRefresh = true;
+      }
+    }
+    if (!state.isRolling && Number(fresh.campaign_rev || 0) !== prevRev && state.currentCampaign?.id) {
+      const prevNonSys = (state.sceneHistory || []).filter((h) => h.role !== 'system');
+      const prevHistSig = JSON.stringify(prevNonSys.map((h) => [h.role, h.content]));
+      await hydrateCampaignFromServer(state.currentCampaign.id, true).catch(() => {});
+      const nextNonSys = (state.sceneHistory || []).filter((h) => h.role !== 'system');
+      const nextHistSig = JSON.stringify(nextNonSys.map((h) => [h.role, h.content]));
+      const rolledBack = nextNonSys.length < prevNonSys.length;
+      if (applySharedRoomSceneState(fresh, rolledBack) || nextHistSig !== prevHistSig) {
+        needsGamePanelRefresh = true;
+        saveCampaignCheckpoint(state.currentCampaign.id, { isAuto: true });
+      }
+    }
+
+    if (needsGamePanelRefresh) {
       saveActiveSession();
-
-      if (nextCount > prevCount) {
-        sound.playSelect();
-        showToast('К костру присоединился новый путник!', 'success', 2600);
-      } else if (notifyManual) {
-        showToast('Состав отряда обновлён.', 'info', 1800);
+      if (typeof activeUpdateGamePanels === 'function') {
+        activeUpdateGamePanels();
       }
     }
-  } catch {
-    if (notifyManual) {
+  } catch (err) {
+    if (err && (err.status === 404 || err.status === 403)) {
+      stopLobbyPolling();
+      const wasGame = activePage === 'game';
+      state.currentRoom = null;
+      state.isLobbyReady = false;
+      state.lobbyMessages = [];
+      if (wasGame) {
+        state.currentCampaign = null;
+        resetCampaignSessionState();
+      }
+      saveActiveSession();
+      showToast(
+        err.status === 404
+          ? 'Комната была закрыта хостом.'
+          : 'Вы больше не являетесь участником этой комнаты.',
+        'info',
+        3500
+      );
+      go('landing');
+      return;
+    }
+    if (notifyManual && activePage === 'lobby') {
       showToast('Не удалось обновить комнату.', 'error');
     }
   }
@@ -251,7 +534,7 @@ async function pollLobbyRoom(notifyManual = false) {
 
 function startLobbyPolling() {
   stopLobbyPolling();
-  if (state.currentPage !== 'lobby' || !state.currentRoom?.room_code) return;
+  if ((state.currentPage !== 'lobby' && state.currentPage !== 'game') || !state.currentRoom?.room_code) return;
   lobbyPollTimer = setInterval(() => pollLobbyRoom(false), 3500);
 }
 
@@ -278,7 +561,10 @@ async function loadPublicRooms(showFeedback = false) {
 }
 
 function go(page, updateHash = true) {
-  stopLobbyPolling();
+  if (page !== 'lobby' && page !== 'game') {
+    stopLobbyPolling();
+  }
+  activeUpdateGamePanels = null;
   state.currentPage = page;
   saveActiveSession();
   if (updateHash && window.location.hash !== `#${page}`) {
@@ -315,7 +601,7 @@ async function handleStartCampaign(form) {
     state.currentCampaign = newCampaign;
     state.campaigns = await api.getCampaigns().catch(() => state.campaigns);
 
-    const newRoom = await api.createRoom(isPublic, newCampaign.name, getActiveHeroRoomMeta());
+    const newRoom = await api.createRoom(isPublic, newCampaign.name, getActiveHeroRoomMeta(), newCampaign.id);
     state.currentRoom = newRoom;
     state.isLobbyReady = false;
     state.lobbyMessages = Array.isArray(newRoom?.messages) ? newRoom.messages : [];
@@ -336,7 +622,7 @@ async function handleStartCampaign(form) {
     state.activeEnemyVisual = null;
     state.sceneHistory = plot ? [{ role: 'assistant', content: plot }] : [];
     if (plot) {
-      api.addJournalEntry(newCampaign.id, 'assistant', plot).catch(() => {});
+      await api.addJournalEntry(newCampaign.id, 'assistant', plot).catch(() => {});
     }
     const initCp = saveCampaignCheckpoint(newCampaign.id);
     if (initCp) {
@@ -361,11 +647,7 @@ async function handleJoinRoom(roomId) {
   try {
     const joinRes = await api.joinRoom(code, getActiveHeroRoomMeta());
     state.currentRoom = joinRes?.room || (await api.getRoomDetails(code));
-    state.isLobbyReady = Boolean(
-      state.user?.user_code &&
-        Array.isArray(state.currentRoom?.ready_players) &&
-        state.currentRoom.ready_players.includes(state.user.user_code)
-    );
+    state.isLobbyReady = isPlayerReadyInRoom(state.currentRoom);
     state.lobbyMessages = Array.isArray(state.currentRoom?.messages)
       ? state.currentRoom.messages.map((m) => ({
           sender: m.sender || t('companionWord'),
@@ -373,6 +655,27 @@ async function handleJoinRoom(roomId) {
           timestamp: m.timestamp || '',
         }))
       : [];
+
+    resetCampaignSessionState();
+    state.currentCampaign = null;
+    if (state.currentRoom?.campaign_id) {
+      await hydrateCampaignFromServer(state.currentRoom.campaign_id, true).catch(() => {});
+      if (state.currentCampaign?.name) {
+        state.currentSceneCaption = state.currentCampaign.name;
+        recordVisitedLocation(state.currentCampaign.name);
+      }
+    }
+    applySharedRoomSceneState(state.currentRoom);
+    syncGameMessagesFromRoom(state.currentRoom);
+
+    if (state.currentRoom?.started) {
+      const activeHero = getActiveHero();
+      state.heroCurrentHp = activeHero ? computeMaxHp(activeHero.classId, activeHero.stats) : 20;
+      api.syncRoomState(code, getActiveHeroRoomMeta() || {}).catch(() => {});
+      go('game');
+      return;
+    }
+
     go('lobby');
   } catch (error) {
     showToast(`${t('error')}: ${error.message}`, 'error');
@@ -515,6 +818,14 @@ async function handleLogin(form) {
     state.user = profile;
     state.campaigns = await api.getCampaigns().catch(() => []);
     await syncUserCharacters();
+    const srvSettings = await api.getUserSettings().catch(() => null);
+    if (srvSettings) {
+      if (srvSettings.theme) state.theme = srvSettings.theme;
+      if (!localStorage.getItem('language') && (srvSettings.language === 'ru' || srvSettings.language === 'en')) {
+        state.language = srvSettings.language;
+        saveLanguagePreference();
+      }
+    }
     showToast(`С возвращением, ${profile.username}.`, 'success');
     go('landing');
   } catch (error) {
@@ -665,8 +976,28 @@ async function handleSelectCampaign(campaignId, checkpointId = null) {
     if (state.user && activeHero?.id) {
       api.updateCharacter(activeHero.id, activeHero).catch(() => {});
     }
+    if (checkpointId) {
+      let srvRestored = false;
+      if (state.user) {
+        await api
+          .restoreServerCheckpoint(found.id, restored.id || checkpointId)
+          .then(() => {
+            srvRestored = true;
+          })
+          .catch(() => {});
+      }
+      if ((restored.id || checkpointId) !== 'cp_auto') {
+        deleteCampaignCheckpointSlot(found.id, 'cp_auto');
+        if (state.user && !srvRestored) {
+          await api.deleteServerCheckpoint(found.id, 'cp_auto').catch(() => {});
+        }
+      }
+    }
   } else {
-    // Если локального кэша нет (другой браузер / очищен кэш) — подгружаем журнал кампании с сервера
+    // Очищаем состояние предыдущей кампании и подгружаем серверный журнал, если локального чекпоинта нет
+    resetCampaignSessionState();
+    state.currentSceneCaption = found.name;
+    recordVisitedLocation(found.name);
     try {
       const details = await api.getCampaignDetails(found.id);
       const entries = details?.journal?.entries || [];
@@ -684,7 +1015,7 @@ async function handleSelectCampaign(campaignId, checkpointId = null) {
     }
   }
   try {
-    state.currentRoom = await api.createRoom(true, found.name, getActiveHeroRoomMeta());
+    state.currentRoom = await api.createRoom(true, found.name, getActiveHeroRoomMeta(), found.id);
     state.isLobbyReady = false;
     state.lobbyMessages = [];
     if (restored) {
@@ -736,7 +1067,17 @@ function bindEvents() {
   on('toTutorial', 'click', () => go('tutorial'));
   on('toSettings', 'click', () => go('settings'));
   on('doLogout', 'click', handleLogout);
-  on('back', 'click', () => go('landing'));
+  on('back', 'click', () => {
+    if (state.currentPage === 'lobby' && state.currentRoom?.room_code) {
+      if (state.user) {
+        api.leaveRoom(state.currentRoom.room_code).catch(() => {});
+      }
+      state.currentRoom = null;
+      state.isLobbyReady = false;
+      state.lobbyMessages = [];
+    }
+    go('landing');
+  });
 
   document.querySelectorAll('[data-landing-nav]').forEach((el) => {
     el.addEventListener('click', () => {
@@ -862,8 +1203,9 @@ function bindEvents() {
     saveActiveSession();
   });
   on('joinByCode', 'click', () => {
-    if (roomCodeInput && roomCodeInput.value.trim()) {
-      handleJoinRoom(roomCodeInput.value);
+    const rawCode = roomCodeInput ? roomCodeInput.value.trim() : '';
+    if (rawCode.length >= 4) {
+      handleJoinRoom(rawCode);
     } else {
       showToast('Введите 4-значный код комнаты.', 'error');
     }
@@ -923,20 +1265,30 @@ function bindEvents() {
   });
 
   on('lobbyTone', 'change', (e) => {
+    if (state.currentRoom && state.currentRoom.is_host === false) return;
     if (state.currentCampaign) {
-      state.currentCampaign.tone = e.target.value;
+      const nextTone = e.target.value;
+      state.currentCampaign.tone = nextTone;
       const badge = qs('#lobbyToneTag');
-      if (badge) badge.textContent = t(e.target.value);
+      if (badge) badge.textContent = t(nextTone);
       saveActiveSession();
+      if (state.user && state.currentCampaign.id) {
+        api.updateCampaign(state.currentCampaign.id, { tone: nextTone }).catch(() => {});
+      }
     }
   });
 
   on('lobbyDifficulty', 'change', (e) => {
+    if (state.currentRoom && state.currentRoom.is_host === false) return;
     if (state.currentCampaign) {
-      state.currentCampaign.difficulty = e.target.value;
+      const nextDiff = e.target.value;
+      state.currentCampaign.difficulty = nextDiff;
       const badge = qs('#lobbyDiffTag');
-      if (badge) badge.textContent = t(e.target.value);
+      if (badge) badge.textContent = t(nextDiff);
       saveActiveSession();
+      if (state.user && state.currentCampaign.id) {
+        api.updateCampaign(state.currentCampaign.id, { difficulty: nextDiff }).catch(() => {});
+      }
     }
   });
 
@@ -952,9 +1304,7 @@ function bindEvents() {
           ...(getActiveHeroRoomMeta() || {}),
         });
         state.currentRoom = fresh;
-        state.isLobbyReady = Array.isArray(fresh.ready_players)
-          ? fresh.ready_players.includes(state.user.user_code)
-          : nextReady;
+        state.isLobbyReady = isPlayerReadyInRoom(fresh);
       } else {
         state.isLobbyReady = nextReady;
       }
@@ -976,35 +1326,64 @@ function bindEvents() {
     if (state.user && state.currentRoom?.room_code) {
       api.leaveRoom(state.currentRoom.room_code).catch(() => {});
     }
+    state.currentRoom = null;
     state.isLobbyReady = false;
     state.lobbyMessages = [];
     go('landing');
   });
 
-  on('startGame', 'click', () => {
-    if (!state.isLobbyReady) return;
-    const activeHero = getActiveHero();
-    if (state.heroCurrentHp === null) {
-      state.heroCurrentHp = activeHero ? computeMaxHp(activeHero.classId, activeHero.stats) : 20;
+  on('startGame', 'click', async () => {
+    const isHost = !state.currentRoom || state.currentRoom.is_host !== false;
+    if (!isHost && !state.currentRoom?.started) {
+      showToast('Ожидайте, пока хост начнёт поход.', 'info');
+      return;
     }
-    if (!state.journalEntries || state.journalEntries.length === 0) {
-      state.journalEntries = [
-        {
-          title: `${t('campaignStart')}: ${state.currentRoom?.name || state.currentCampaign?.name || 'Поход'}`,
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        },
-      ];
+    if (isHost && !state.isLobbyReady) return;
+
+    const startBtn = qs('#startGame');
+    if (startBtn) startBtn.disabled = true;
+    try {
+      const activeHero = getActiveHero();
+      if (state.heroCurrentHp === null) {
+        state.heroCurrentHp = activeHero ? computeMaxHp(activeHero.classId, activeHero.stats) : 20;
+      }
+      if (!state.journalEntries || state.journalEntries.length === 0) {
+        state.journalEntries = [
+          {
+            title: `${t('campaignStart')}: ${state.currentRoom?.name || state.currentCampaign?.name || 'Поход'}`,
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        ];
+      }
+      if (!state.visitedLocations || state.visitedLocations.length === 0) {
+        recordVisitedLocation(state.currentSceneCaption || state.currentRoom?.name || state.currentCampaign?.name || 'Костёр');
+      }
+      state.justDied = false;
+      if (state.user && state.currentRoom?.room_code) {
+        if (isHost) {
+          state.currentRoom = await api.startRoomGame(state.currentRoom.room_code, getActiveHeroRoomMeta());
+          api.syncRoomState(state.currentRoom.room_code, {
+            ...(getActiveHeroRoomMeta() || {}),
+            scene_image: state.currentSceneImage || null,
+            scene_caption: state.currentSceneCaption || state.currentCampaign?.name || null,
+            location_name: state.currentLocationName || null,
+            visited_locations: Array.isArray(state.visitedLocations) ? state.visitedLocations.slice(-20) : [],
+          }).catch(() => {});
+        } else {
+          api.syncRoomState(state.currentRoom.room_code, getActiveHeroRoomMeta() || {}).catch(() => {});
+        }
+      }
+      const startCp = saveCampaignCheckpoint(state.currentCampaign?.id, { isAuto: true });
+      if (startCp && state.user && state.currentCampaign?.id && isHost) {
+        api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(startCp)).catch(() => {});
+      }
+      sound.playChime();
+      go('game');
+    } catch (error) {
+      showToast(`${t('error')}: ${error.message}`, 'error');
+    } finally {
+      if (startBtn) startBtn.disabled = false;
     }
-    if (!state.visitedLocations || state.visitedLocations.length === 0) {
-      recordVisitedLocation(state.currentSceneCaption || state.currentRoom?.name || state.currentCampaign?.name || 'Костёр');
-    }
-    state.justDied = false;
-    const startCp = saveCampaignCheckpoint(state.currentCampaign?.id, { isAuto: true });
-    if (startCp && state.user && state.currentCampaign?.id) {
-      api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(startCp)).catch(() => {});
-    }
-    sound.playChime();
-    go('game');
   });
 
   const lobbyChatBox = qs('#lobbyChatBox');
@@ -1162,8 +1541,12 @@ function bindEvents() {
   on('backToLobby', 'click', () => go('lobby'));
   on('openSettings', 'click', () => openSettingsModal(render));
   if (state.currentPage === 'game') {
+    activeUpdateGamePanels = updateGamePanels;
     bindSceneImageEvents(qs('#sceneImageHost') || document);
     bindInlineSceneImages();
+    if (state.currentRoom?.room_code) {
+      startLobbyPolling();
+    }
 
     if (!document._neuroRedrawListenerAttached) {
       document._neuroRedrawListenerAttached = true;
@@ -1181,9 +1564,10 @@ function bindEvents() {
       });
     }
 
-    // Если кампания только началась и локация ещё без иллюстрации — рисуем стартовую сцену
+    // Если кампания только началась и локация ещё без иллюстрации — рисуем стартовую сцену (хост/соло)
     if (
       state.user &&
+      (!state.currentRoom || state.currentRoom.is_host !== false) &&
       !state.currentSceneImage &&
       (!state.sceneImages || state.sceneImages.length === 0) &&
       Array.isArray(state.sceneHistory) &&
@@ -1225,6 +1609,10 @@ function bindEvents() {
   });
 
   on('saveCheckpointBtn', 'click', () => {
+    if (state.currentRoom && state.currentRoom.is_host === false) {
+      showToast('Сохранение чекпоинта доступно только хосту комнаты.', 'info');
+      return;
+    }
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     state.journalEntries.unshift({ title: 'Чекпоинт у костра сохранён', time });
     saveActiveSession();
@@ -1237,6 +1625,67 @@ function bindEvents() {
     updateGamePanels();
   });
 
+  const performCheckpointRollback = async (campId, cpId, toastPrefix = 'Откат') => {
+    const isRoomOwner = !state.currentRoom || state.currentRoom.is_host !== false;
+    if (!isRoomOwner) {
+      showToast('Откат чекпоинта доступен только хосту комнаты.', 'info');
+      return null;
+    }
+
+    const restored = restoreCampaignCheckpoint(campId, cpId);
+    if (!restored) return null;
+    const resolvedId = restored.id || cpId;
+
+    persistCharacters();
+    const activeHero = getActiveHero();
+    if (state.user && activeHero?.id) {
+      api.updateCharacter(activeHero.id, activeHero).catch(() => {});
+    }
+    let srvRestored = false;
+    if (state.user) {
+      await api
+        .restoreServerCheckpoint(campId, resolvedId)
+        .then(() => {
+          srvRestored = true;
+        })
+        .catch((err) => {
+          if (err && err.status === 403) {
+            showToast('Серверный журнал может откатить только владелец кампании.', 'info');
+          }
+        });
+    }
+    if (resolvedId !== 'cp_auto') {
+      deleteCampaignCheckpointSlot(campId, 'cp_auto');
+      if (state.user && !srvRestored) {
+        await api.deleteServerCheckpoint(campId, 'cp_auto').catch(() => {});
+      }
+    }
+    if (state.user && state.currentRoom?.room_code && isRoomOwner) {
+      const heroMeta = getActiveHeroRoomMeta() || {};
+      const freshRoom = await api
+        .syncRoomState(state.currentRoom.room_code, {
+          ...heroMeta,
+          scene_image: state.currentSceneImage || null,
+          scene_caption: state.currentSceneCaption || null,
+          location_name: state.currentLocationName || null,
+          visited_locations: Array.isArray(state.visitedLocations) ? state.visitedLocations.slice(-20) : [],
+          active_enemy: state.activeEnemyVisual || null,
+          initiative: Array.isArray(state.initiativeOrder) ? state.initiativeOrder : [],
+          pending_check: state.pendingCheck || null,
+          bump_revision: false,
+        })
+        .catch(() => null);
+      if (freshRoom) {
+        state.currentRoom = freshRoom;
+      }
+    }
+    saveActiveSession();
+    sound.playConfirm();
+    showToast(`${toastPrefix} к «${restored.label || 'чекпоинту'}» выполнен.`, 'success');
+    updateGamePanels();
+    return restored;
+  };
+
   const openCheckpointsForActive = async () => {
     const campId = state.currentCampaign?.id;
     if (!campId) {
@@ -1247,9 +1696,11 @@ function bindEvents() {
       const srvList = await api.listServerCheckpoints(campId).catch(() => []);
       mergeServerCheckpoints(campId, srvList);
     }
+    const isRoomOwner = !state.currentRoom || state.currentRoom.is_host !== false;
     openCheckpointsModal(campId, {
       campaignName: state.currentCampaign?.name || '',
-      canCreate: true,
+      canCreate: isRoomOwner,
+      readOnly: !isRoomOwner,
       onCreate: (label) => {
         const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         state.journalEntries.unshift({ title: label ? `Чекпоинт: ${label}` : 'Чекпоинт у костра сохранён', time });
@@ -1262,17 +1713,8 @@ function bindEvents() {
         showToast('Чекпоинт сохранён.', 'success');
         updateGamePanels();
       },
-      onRollback: (cpId) => {
-        const restored = restoreCampaignCheckpoint(campId, cpId);
-        if (!restored) return;
-        persistCharacters();
-        const activeHero = getActiveHero();
-        if (state.user && activeHero?.id) {
-          api.updateCharacter(activeHero.id, activeHero).catch(() => {});
-        }
-        sound.playConfirm();
-        showToast(`Откат к «${restored.label || 'чекпоинту'}» выполнен.`, 'success');
-        updateGamePanels();
+      onRollback: async (cpId) => {
+        await performCheckpointRollback(campId, cpId, 'Откат');
       },
       onDelete: (cpId) => {
         if (state.user) api.deleteServerCheckpoint(campId, cpId).catch(() => {});
@@ -1293,18 +1735,9 @@ function bindEvents() {
     openDeathOverlay({
       heroName: hero?.name || '',
       canRollback: Boolean(aliveCp),
-      onRollback: () => {
+      onRollback: async () => {
         if (!campId || !aliveCp) return;
-        const restored = restoreCampaignCheckpoint(campId, aliveCp.id);
-        if (!restored) return;
-        persistCharacters();
-        const activeHero = getActiveHero();
-        if (state.user && activeHero?.id) {
-          api.updateCharacter(activeHero.id, activeHero).catch(() => {});
-        }
-        sound.playConfirm();
-        showToast(`Возвращение к костру: «${restored.label || 'чекпоинт'}».`, 'success');
-        updateGamePanels();
+        await performCheckpointRollback(campId, aliveCp.id, 'Возвращение к костру');
       },
       onOpenCheckpoints: cps.length > 0 ? openCheckpointsForActive : null,
       onStay: () => {},
@@ -1694,6 +2127,11 @@ function bindEvents() {
       fileInput.addEventListener('change', (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
+        if (file.size > 1_400_000) {
+          showToast('Файл портрета слишком большой (максимум 1.4 МБ).', 'error');
+          fileInput.value = '';
+          return;
+        }
         const reader = new FileReader();
         reader.onload = () => {
           draft.avatarUrl = reader.result;
@@ -1836,7 +2274,17 @@ async function init() {
       state.user = await api.getMe();
       state.campaigns = await api.getCampaigns();
       await syncUserCharacters();
-      api.updateUserSettings(state.theme, state.language).catch(() => {});
+      const srvSettings = await api.getUserSettings().catch(() => null);
+      if (srvSettings) {
+        if (srvSettings.theme) state.theme = srvSettings.theme;
+        if (!localStorage.getItem('language') && (srvSettings.language === 'ru' || srvSettings.language === 'en')) {
+          state.language = srvSettings.language;
+          saveLanguagePreference();
+        }
+      }
+      if (localStorage.getItem('language')) {
+        api.updateUserSettings(state.theme, state.language).catch(() => {});
+      }
     } catch {
       storage.removeUserCode();
       state.user = null;

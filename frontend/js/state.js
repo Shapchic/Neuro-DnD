@@ -201,6 +201,8 @@ function compactSceneImages(list) {
     .filter((img) => Boolean(img.src));
 }
 
+let cpSeq = 0;
+
 export function saveCampaignCheckpoint(campaignId = state.currentCampaign?.id, options = {}) {
   if (!campaignId) return null;
   const { isAuto = true, label = '' } = options;
@@ -216,7 +218,7 @@ export function saveCampaignCheckpoint(campaignId = state.currentCampaign?.id, o
       : label.trim() || `Костёр • ${state.currentSceneCaption || state.currentCampaign?.name || 'Поход'}`;
 
     const snapshot = {
-      id: isAuto ? 'cp_auto' : `cp_${Date.now()}`,
+      id: isAuto ? 'cp_auto' : `cp_${Date.now()}_${++cpSeq}`,
       label: defaultLabel,
       isAuto: Boolean(isAuto),
       savedAt: now.toISOString(),

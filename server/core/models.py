@@ -77,24 +77,36 @@ class RoomChatMessage(BaseModel):
     sender: str
     text: str
     timestamp: str
-    user_code: Optional[str] = None
+    player_id: Optional[str] = None
+    is_me: Optional[bool] = None
+    channel: Literal["lobby", "game"] = "lobby"
 
 class RoomPlayerInfo(BaseModel):
-    user_code: str
+    player_id: str
     username: str
     hero_name: Optional[str] = None
     hero_class: Optional[str] = None
     avatar_url: Optional[str] = None
     ready: bool = False
+    is_host: bool = False
+    is_me: bool = False
+    hp: Optional[int] = None
+    max_hp: Optional[int] = None
 
 class Room(BaseModel):
     room_code: str
     host_user_code: str
+    campaign_id: Optional[str] = None
     name: Optional[str] = None
     is_public: bool = False
-    players: List[str] = [] # List of user_codes
+    started: bool = False
+    started_at: Optional[datetime] = None
+    campaign_rev: int = 0
+    players: List[str] = [] # Internal list of user_codes
     ready_players: List[str] = []
-    messages: List[RoomChatMessage] = []
+    messages: List[Dict[str, Any]] = []
+    game_messages: List[Dict[str, Any]] = []
+    scene_state: Dict[str, Any] = Field(default_factory=dict)
     player_heroes: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=_utc_now)
 
@@ -171,9 +183,12 @@ class CharacterRecord(CharacterPayload):
 class CreateRoomRequest(BaseModel):
     is_public: bool
     name: Optional[str] = Field(default=None, max_length=120)
+    campaign_id: Optional[str] = Field(default=None, max_length=64)
     hero_name: Optional[str] = Field(default=None, max_length=100)
     hero_class: Optional[str] = Field(default=None, max_length=64)
     avatar_url: Optional[str] = Field(default=None, max_length=2000000)
+    hp: Optional[int] = Field(default=None, ge=0, le=10000)
+    max_hp: Optional[int] = Field(default=None, ge=1, le=10000)
 
     @field_validator("name")
     @classmethod
@@ -187,6 +202,8 @@ class JoinRoomRequest(BaseModel):
     hero_name: Optional[str] = Field(default=None, max_length=100)
     hero_class: Optional[str] = Field(default=None, max_length=64)
     avatar_url: Optional[str] = Field(default=None, max_length=2000000)
+    hp: Optional[int] = Field(default=None, ge=0, le=10000)
+    max_hp: Optional[int] = Field(default=None, ge=1, le=10000)
 
     @field_validator("room_code")
     @classmethod
@@ -201,10 +218,35 @@ class RoomReadyRequest(BaseModel):
     hero_name: Optional[str] = Field(default=None, max_length=100)
     hero_class: Optional[str] = Field(default=None, max_length=64)
     avatar_url: Optional[str] = Field(default=None, max_length=2000000)
+    hp: Optional[int] = Field(default=None, ge=0, le=10000)
+    max_hp: Optional[int] = Field(default=None, ge=1, le=10000)
+
+class RoomStartRequest(BaseModel):
+    hero_name: Optional[str] = Field(default=None, max_length=100)
+    hero_class: Optional[str] = Field(default=None, max_length=64)
+    avatar_url: Optional[str] = Field(default=None, max_length=2000000)
+    hp: Optional[int] = Field(default=None, ge=0, le=10000)
+    max_hp: Optional[int] = Field(default=None, ge=1, le=10000)
+
+class RoomStateUpdateRequest(BaseModel):
+    hero_name: Optional[str] = Field(default=None, max_length=100)
+    hero_class: Optional[str] = Field(default=None, max_length=64)
+    avatar_url: Optional[str] = Field(default=None, max_length=2000000)
+    hp: Optional[int] = Field(default=None, ge=0, le=10000)
+    max_hp: Optional[int] = Field(default=None, ge=1, le=10000)
+    scene_image: Optional[str] = Field(default=None, max_length=500)
+    scene_caption: Optional[str] = Field(default=None, max_length=200)
+    location_name: Optional[str] = Field(default=None, max_length=200)
+    visited_locations: Optional[List[Dict[str, Any]]] = None
+    active_enemy: Optional[Dict[str, Any]] = None
+    initiative: Optional[List[Dict[str, Any]]] = None
+    pending_check: Optional[Dict[str, Any]] = None
+    bump_revision: bool = False
 
 class RoomChatRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=1000)
     sender: Optional[str] = Field(default=None, max_length=80)
+    channel: Literal["lobby", "game"] = "lobby"
 
     @field_validator("text")
     @classmethod
@@ -218,19 +260,28 @@ class PublicRoomSummary(BaseModel):
     room_code: str
     name: Optional[str] = None
     is_public: bool = True
+    started: bool = False
     players_count: int
     max_players: int = 4
     created_at: datetime
 
 class RoomDetailsResponse(BaseModel):
     room_code: str
-    host_user_code: str
+    host_player_id: str
+    my_player_id: Optional[str] = None
+    is_host: bool = False
+    started: bool = False
+    started_at: Optional[datetime] = None
+    campaign_id: Optional[str] = None
+    campaign_rev: int = 0
     name: Optional[str] = None
     is_public: bool = False
     players: List[str] = []
     ready_players: List[str] = []
     players_info: List[RoomPlayerInfo] = []
     messages: List[RoomChatMessage] = []
+    game_messages: List[RoomChatMessage] = []
+    scene_state: Dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
 
 # Campaigns
@@ -243,6 +294,18 @@ class CreateCampaignRequest(BaseModel):
     @classmethod
     def validate_non_empty_fields(cls, v: str) -> str:
         return _require_non_empty(v, "Field")
+
+class UpdateCampaignRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    tone: Optional[str] = Field(default=None, min_length=1, max_length=50)
+    difficulty: Optional[str] = Field(default=None, min_length=1, max_length=32)
+
+    @field_validator("name", "tone", "difficulty")
+    @classmethod
+    def validate_optional_non_empty_fields(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None:
+            return _require_non_empty(v, "Field")
+        return v
 
 class CampaignDetailsResponse(BaseModel):
     meta: CampaignMeta
@@ -270,6 +333,12 @@ class CheckpointSummary(BaseModel):
     is_auto: bool = False
     saved_at: datetime
     file: Optional[str] = None
+    snapshot: Optional[Dict[str, Any]] = None
+
+class RestoreCheckpointResponse(BaseModel):
+    checkpoint_id: str
+    meta: CampaignMeta
+    journal: CampaignJournal
     snapshot: Optional[Dict[str, Any]] = None
 
 # Dice

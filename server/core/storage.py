@@ -2,6 +2,8 @@ import copy
 import json
 import uuid
 import os
+import shutil
+import time
 import tempfile
 import asyncio
 from pathlib import Path
@@ -148,6 +150,7 @@ def update_json(
     file_path: Path,
     updater: Callable[[Any], Any],
     default_factory: Optional[Callable[[], Any]] = None,
+    raise_on_corrupt: bool = False,
 ) -> Any:
     """
     Atomically executes read -> updater(current) -> atomic write under a single
@@ -166,8 +169,17 @@ def update_json(
                 try:
                     with open(file_path, 'r', encoding='utf-8') as f:
                         current = json.load(f)
-                except (json.JSONDecodeError, OSError) as exc:
+                except json.JSONDecodeError as exc:
+                    if raise_on_corrupt:
+                        backup = _backup_corrupt_file(file_path)
+                        logger.error("Corrupted JSON file %s backed up to %s: %s", file_path, backup, exc)
+                        raise CorruptDataError(f"Corrupted JSON data in {file_path.name}; backup saved as {backup.name}") from exc
                     logger.warning("Failed to parse existing JSON during update of %s: %s", file_path, exc)
+                    current = None
+                except OSError as exc:
+                    if raise_on_corrupt:
+                        raise CorruptDataError(f"Failed to read {file_path.name}: {exc}") from exc
+                    logger.warning("Failed to read existing JSON during update of %s: %s", file_path, exc)
                     current = None
 
             if current is None and default_factory is not None:
@@ -176,6 +188,42 @@ def update_json(
             updated = updater(copy.deepcopy(current))
             _write_json_unlocked(file_path, updated)
             return updated
+
+
+class CorruptDataError(RuntimeError):
+    """Raised when a critical persisted JSON file is corrupted and backed up."""
+
+
+def _backup_corrupt_file(file_path: Path) -> Path:
+    ts = int(time.time())
+    candidate = file_path.with_name(f"{file_path.name}.corrupt.{ts}")
+    counter = 1
+    while candidate.exists():
+        candidate = file_path.with_name(f"{file_path.name}.corrupt.{ts}.{counter}")
+        counter += 1
+    shutil.copy2(file_path, candidate)
+    return candidate
+
+
+def read_json_strict(file_path: Path) -> Optional[Any]:
+    """Reads JSON strictly: returns None only if absent, or backs up and raises CorruptDataError if invalid JSON."""
+    file_path = Path(file_path)
+    if not file_path.exists():
+        return None
+    lock_path = file_path.with_suffix('.lock')
+    file_lock = filelock.FileLock(str(lock_path), timeout=10.0)
+    thread_lock = _get_path_lock(file_path)
+    with thread_lock:
+        with file_lock:
+            if not file_path.exists():
+                return None
+            try:
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    return json.load(f)
+            except json.JSONDecodeError as exc:
+                backup = _backup_corrupt_file(file_path)
+                logger.error("Corrupted JSON file %s backed up to %s: %s", file_path, backup, exc)
+                raise CorruptDataError(f"Corrupted JSON data in {file_path.name}; backup saved as {backup.name}") from exc
 
 
 # --- Asynchronous Non-Blocking Wrappers ---
@@ -189,6 +237,10 @@ async def read_json_async(file_path: Path) -> Optional[Any]:
     return await asyncio.to_thread(read_json, file_path)
 
 
+async def read_json_strict_async(file_path: Path) -> Optional[Any]:
+    return await asyncio.to_thread(read_json_strict, file_path)
+
+
 async def write_json_async(file_path: Path, data: Any) -> None:
     await asyncio.to_thread(write_json, file_path, data)
 
@@ -197,8 +249,25 @@ async def update_json_async(
     file_path: Path,
     updater: Callable[[Any], Any],
     default_factory: Optional[Callable[[], Any]] = None,
+    raise_on_corrupt: bool = False,
 ) -> Any:
-    return await asyncio.to_thread(update_json, file_path, updater, default_factory)
+    return await asyncio.to_thread(update_json, file_path, updater, default_factory, raise_on_corrupt)
+
+
+def ensure_data_files() -> None:
+    """Initializes empty INDEX_FILE and ROOMS_FILE on clean startup if missing."""
+    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    config.USERS_DIR.mkdir(parents=True, exist_ok=True)
+    config.IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+    config.CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    if not config.INDEX_FILE.exists():
+        write_json(config.INDEX_FILE, {"users": {}, "campaigns": {}})
+    if not config.ROOMS_FILE.exists():
+        write_json(config.ROOMS_FILE, [])
+
+
+async def ensure_data_files_async() -> None:
+    await asyncio.to_thread(ensure_data_files)
 
 
 # --- User Management ---
@@ -375,6 +444,73 @@ def update_user_profile_atomically(user_code: str, update_data: Dict[str, Any]) 
 
 async def update_user_profile_atomically_async(user_code: str, update_data: Dict[str, Any]) -> UserProfile:
     return await asyncio.to_thread(update_user_profile_atomically, user_code, update_data)
+
+
+# --- Campaign Index Management ---
+
+
+def register_campaign_in_index(campaign_id: str, host_user_code: str) -> None:
+    """Records campaign_id -> host_user_code in INDEX_FILE atomically."""
+    def _updater(index: Dict[str, Any]) -> Dict[str, Any]:
+        campaigns_map = index.setdefault("campaigns", {})
+        campaigns_map[str(campaign_id)] = str(host_user_code)
+        return index
+
+    update_json(config.INDEX_FILE, _updater, default_factory=lambda: {"users": {}, "campaigns": {}})
+
+
+async def register_campaign_in_index_async(campaign_id: str, host_user_code: str) -> None:
+    await asyncio.to_thread(register_campaign_in_index, campaign_id, host_user_code)
+
+
+def remove_campaign_from_index(campaign_id: str) -> None:
+    """Removes a deleted campaign from INDEX_FILE atomically."""
+    if not config.INDEX_FILE.exists():
+        return
+
+    def _updater(index: Dict[str, Any]) -> Dict[str, Any]:
+        campaigns_map = index.get("campaigns")
+        if isinstance(campaigns_map, dict):
+            campaigns_map.pop(str(campaign_id), None)
+        return index
+
+    update_json(config.INDEX_FILE, _updater, default_factory=lambda: {"users": {}, "campaigns": {}})
+
+
+async def remove_campaign_from_index_async(campaign_id: str) -> None:
+    await asyncio.to_thread(remove_campaign_from_index, campaign_id)
+
+
+def resolve_campaign_owner(campaign_id: str) -> Optional[str]:
+    """Resolves the host_user_code owning campaign_id via INDEX_FILE with legacy directory scan fallback."""
+    try:
+        uuid.UUID(campaign_id)
+    except ValueError:
+        return None
+
+    index = read_json(config.INDEX_FILE)
+    campaigns_map = (index or {}).get("campaigns", {}) if isinstance(index, dict) else {}
+    indexed_owner = campaigns_map.get(str(campaign_id))
+    if isinstance(indexed_owner, str):
+        meta_file = get_campaign_meta_file(indexed_owner, campaign_id)
+        if meta_file and meta_file.exists():
+            return indexed_owner
+
+    if config.USERS_DIR.exists():
+        for user_dir in config.USERS_DIR.iterdir():
+            if not user_dir.is_dir() or not user_dir.name.startswith("user_"):
+                continue
+            code = user_dir.name[len("user_"):]
+            meta_file = get_campaign_meta_file(code, campaign_id)
+            if meta_file and meta_file.exists():
+                register_campaign_in_index(campaign_id, code)
+                return code
+
+    return None
+
+
+async def resolve_campaign_owner_async(campaign_id: str) -> Optional[str]:
+    return await asyncio.to_thread(resolve_campaign_owner, campaign_id)
 
 
 # --- Room Management (Disk helpers + In-Memory Store) ---

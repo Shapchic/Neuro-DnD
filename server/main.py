@@ -14,6 +14,7 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await storage.ensure_data_files_async()
     logger.info("Neuro D&D API starting up")
     yield
     flushed = await storage.room_store.flush()

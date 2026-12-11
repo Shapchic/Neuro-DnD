@@ -47,6 +47,8 @@ At the very end of your entire response, you MUST include a JSON block enclosed 
   - `hero_in_scene`: boolean (`true` if the player hero is visibly present/acting in the scene illustration, `false` for pure empty environment shots).
   - `enemy_image_prompt`: concise English visual prompt ONLY when a hostile enemy or major named NPC confronts the hero (omit for distant silhouettes or unencountered figures).
   - `prop_image_prompt`: concise English visual prompt ONLY when a unique magical relic, altar, or key dungeon object appears (always describe dark moody surroundings; omit for ordinary starting gear like the hero's own weapon).
+  - `item_image_prompt`: concise English visual prompt ONLY when the hero acquires a notable new item, weapon, or artifact (pair with `inventory_add`; dark background, no text).
+  - `ability_image_prompt`: concise English visual prompt ONLY when the hero unlocks a new spell, miracle, or combat skill (pair with `abilities_add`; glowing dark fantasy icon style, no text).
 
 **Full Example of a valid response:**
 > The heavy oak door creaks open, revealing a dusty library. Shelves overflowing with ancient tomes line the walls, and a single, large desk sits in the center of the room. A faint, sweet smell hangs in the air, like old paper and dried herbs. From a high window, a single beam of moonlight illuminates a small, leather-bound book lying open on the desk. The rest of the room is shrouded in shadows.

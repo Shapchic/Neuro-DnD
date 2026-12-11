@@ -146,9 +146,12 @@ async def test_in_memory_room_store_concurrency_and_flush(isolated_storage):
             )
     await asyncio.gather(*tasks)
 
+    from server.core.security import derive_public_player_id
+    expected_pids = {derive_public_player_id(u) for u in users}
+
     live_room = await get_room_details(code, user_code=users[0])
     assert len(live_room.players) == 4
-    assert set(live_room.ready_players) == set(users)
+    assert set(live_room.ready_players) == expected_pids
     assert len(live_room.messages) == 12
 
     # Force flush to disk, clear RAM cache, and verify full recovery from rooms.json
@@ -158,7 +161,7 @@ async def test_in_memory_room_store_concurrency_and_flush(isolated_storage):
 
     reloaded = await get_room_details(code, user_code=users[0])
     assert len(reloaded.players) == 4
-    assert set(reloaded.ready_players) == set(users)
+    assert set(reloaded.ready_players) == expected_pids
     assert len(reloaded.messages) == 12
 
 

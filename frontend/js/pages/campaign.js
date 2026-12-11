@@ -56,12 +56,8 @@ export function renderPublicRoomsMarkup(roomsList, status = 'idle') {
 
 export function renderLobbyPlayersMarkup() {
   const room = state.currentRoom;
-  const playersList = room?.players || [];
-  const playersInfoMap = new Map(
-    (Array.isArray(room?.players_info) ? room.players_info : [])
-      .filter((p) => p && p.user_code)
-      .map((p) => [p.user_code, p])
-  );
+  const playersInfoList = Array.isArray(room?.players_info) ? room.players_info : [];
+  const playersList = playersInfoList.length > 0 ? playersInfoList : (room?.players || []);
   const readySet = new Set(Array.isArray(room?.ready_players) ? room.ready_players : []);
   const activeHero =
     (state.characters || []).find((c) => c.id === state.selectedCharacterId) ||
@@ -70,11 +66,16 @@ export function renderLobbyPlayersMarkup() {
   const ready = Boolean(state.isLobbyReady);
 
   return playersList
-    .map((pCode, idx) => {
-      const isMe = pCode === state.user?.user_code;
-      const isHost = pCode === room?.host_user_code;
-      const info = playersInfoMap.get(pCode) || null;
-      const isPlayerReady = isMe ? ready : info ? Boolean(info.ready) : readySet.has(pCode);
+    .map((entry, idx) => {
+      const info = typeof entry === 'object' && entry !== null ? entry : null;
+      const pid = info ? info.player_id : entry;
+      const isMe = info
+        ? Boolean(info.is_me || (room?.my_player_id && pid === room.my_player_id))
+        : Boolean(room?.my_player_id && pid === room.my_player_id);
+      const isHost = info
+        ? Boolean(info.is_host || (room?.host_player_id && pid === room.host_player_id))
+        : Boolean(room?.host_player_id && pid === room.host_player_id);
+      const isPlayerReady = isMe ? ready : info ? Boolean(info.ready) : readySet.has(pid);
       const displayName = isMe
         ? activeHero?.name || state.user?.username || t('you')
         : info?.hero_name || info?.username || `${t('companionWord')} #${idx + 1}`;
@@ -172,7 +173,7 @@ export function newGamePage() {
 
                 <div>
                   <label class="block text-xs uppercase tracking-[0.14em] text-[#b4ab9c] mb-1.5">${t('campaignName')}</label>
-                  <input id="campaignTitle" name="title" type="text" placeholder="${t('campaignPlaceholder')}" class="ds-input" required />
+                  <input id="campaignTitle" name="title" type="text" maxlength="120" placeholder="${t('campaignPlaceholder')}" class="ds-input" required />
                 </div>
 
                 <div>
@@ -410,11 +411,7 @@ export function savedCampaignsPage() {
                 </div>
                 <div class="flex items-center gap-2 pt-3 border-t border-[#c88b3a]/15">
                   <button type="button" data-action="select-campaign" data-id="${escapeHtml(c.id)}" class="btn-ember flex-1 !py-2 !text-xs">${t('continue')}</button>
-                  ${
-                    cp?.count
-                      ? `<button type="button" data-action="open-checkpoints" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}" class="btn-iron !py-2 !px-2.5 !text-[11px]" title="${t('checkpointsBtn')}">${t('pointsBtn')} (${cp.count})</button>`
-                      : ''
-                  }
+                  <button type="button" data-action="open-checkpoints" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}" class="btn-iron !py-2 !px-2.5 !text-[11px]" title="${t('checkpointsBtn')}">${t('pointsBtn')}${cp?.count ? ` (${cp.count})` : ''}</button>
                   <button type="button" data-action="delete-campaign" data-id="${escapeHtml(c.id)}" class="btn-iron !py-2 !px-3 !text-xs hover:!border-[#b53838] hover:!text-[#e07070]" title="Удалить">
                     <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
                   </button>
@@ -446,9 +443,12 @@ export function lobbyPage() {
     (state.characters || []).find((c) => c.id === state.selectedCharacterId) ||
     (state.characters || [])[0] ||
     null;
-  const playersList = room?.players || [];
+  const playersList = (room?.players_info?.length ? room.players_info : room?.players) || [];
   const lobbyMsgs = state.lobbyMessages || [];
   const ready = Boolean(state.isLobbyReady);
+  const isRoomHost = !room || Boolean(room.is_host) || Boolean(room.host_player_id && room.host_player_id === room.my_player_id);
+  const canStart = isRoomHost ? ready : Boolean(room?.started);
+  const startLabel = isRoomHost ? t('startGame') : room?.started ? t('startGame') : 'Ожидание хоста...';
 
   return `
     <div class="min-h-screen relative bg-[#0b0d10] text-[#e2d9c8] py-8 px-4 sm:px-6 overflow-hidden page-enter">
@@ -524,7 +524,7 @@ export function lobbyPage() {
 
                   <div>
                     <label class="block text-xs uppercase tracking-[0.12em] text-[#9c9484] mb-1.5">${t('tone')}</label>
-                    <select id="lobbyTone" class="ds-select !py-2 !text-sm">
+                    <select id="lobbyTone" class="ds-select !py-2 !text-sm ${isRoomHost ? '' : 'opacity-65 cursor-not-allowed'}" ${isRoomHost ? '' : 'disabled'}>
                       <option value="dark_fantasy" ${camp?.tone === 'dark_fantasy' ? 'selected' : ''}>${t('dark')}</option>
                       <option value="epic_fantasy" ${camp?.tone === 'epic_fantasy' ? 'selected' : ''}>${t('epic')}</option>
                       <option value="humorous" ${camp?.tone === 'humorous' ? 'selected' : ''}>${t('humorous')}</option>
@@ -533,7 +533,7 @@ export function lobbyPage() {
 
                   <div>
                     <label class="block text-xs uppercase tracking-[0.12em] text-[#9c9484] mb-1.5">${t('difficulty')}</label>
-                    <select id="lobbyDifficulty" class="ds-select !py-2 !text-sm">
+                    <select id="lobbyDifficulty" class="ds-select !py-2 !text-sm ${isRoomHost ? '' : 'opacity-65 cursor-not-allowed'}" ${isRoomHost ? '' : 'disabled'}>
                       <option value="easy" ${camp?.difficulty === 'easy' ? 'selected' : ''}>${t('easy')}</option>
                       <option value="medium" ${!camp?.difficulty || camp?.difficulty === 'medium' ? 'selected' : ''}>${t('medium')}</option>
                       <option value="hard" ${camp?.difficulty === 'hard' ? 'selected' : ''}>${t('hard')}</option>
@@ -570,7 +570,7 @@ export function lobbyPage() {
                       .join('')}
                   </div>
                   <form id="lobbyChatForm" class="flex gap-2">
-                    <input id="lobbyMsg" type="text" class="ds-input !py-2 !text-sm" placeholder="${t('message')}" />
+                    <input id="lobbyMsg" type="text" maxlength="1000" class="ds-input !py-2 !text-sm" placeholder="${t('message')}" />
                     <button type="submit" id="lobbySend" class="btn-ember !py-2 !px-4 !text-xs">&crarr;</button>
                   </form>
                 </div>
@@ -579,8 +579,8 @@ export function lobbyPage() {
 
             <div class="flex flex-wrap items-center justify-end gap-4">
               <button type="button" id="leave" class="btn-iron">${t('leaveRoom')}</button>
-              <button type="button" id="startGame" class="btn-ember ${ready ? '' : 'opacity-45 cursor-not-allowed'}" ${ready ? '' : 'disabled'}>
-                ${t('startGame')}
+              <button type="button" id="startGame" class="btn-ember ${canStart ? '' : 'opacity-45 cursor-not-allowed'}" ${canStart ? '' : 'disabled'}>
+                ${startLabel}
               </button>
             </div>
           </div>
