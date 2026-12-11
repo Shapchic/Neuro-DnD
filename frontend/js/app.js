@@ -598,7 +598,7 @@ async function handleStartCampaign(form) {
 
   try {
     const newCampaign = await api.createCampaign(title, tone, difficulty);
-    state.currentCampaign = newCampaign;
+    state.currentCampaign = { ...newCampaign, plot };
     state.campaigns = await api.getCampaigns().catch(() => state.campaigns);
 
     const newRoom = await api.createRoom(isPublic, newCampaign.name, getActiveHeroRoomMeta(), newCampaign.id);
@@ -1066,6 +1066,14 @@ function bindEvents() {
   on('toProfile', 'click', () => go('profile'));
   on('toTutorial', 'click', () => go('tutorial'));
   on('toSettings', 'click', () => go('settings'));
+  on('toggleLangBtn', 'click', () => {
+    state.language = state.language === 'en' ? 'ru' : 'en';
+    saveLanguagePreference();
+    if (state.user) {
+      api.updateUserSettings(state.theme, state.language).catch(() => {});
+    }
+    render();
+  });
   on('doLogout', 'click', handleLogout);
   on('back', 'click', () => {
     if (state.currentPage === 'lobby' && state.currentRoom?.room_code) {

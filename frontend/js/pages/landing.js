@@ -70,12 +70,15 @@ export function landingPage() {
   const activeScene = HERO_SCENES.find((s) => s.id === state.heroScene) || HERO_SCENES[0];
   const pal = getActiveScenePalette();
   const soundBtn = `<button id="navBonfireSound" class="ds-nav-link !text-base" title="${state.ambienceEnabled ? t('bonfireOn') : t('bonfireOff')}">${state.ambienceEnabled ? '🔊' : '🔇'}</button>`;
+  const langBtn = `<button type="button" id="toggleLangBtn" class="ds-nav-link font-mono !text-xs px-2 py-0.5 border border-[#c88b3a]/40 hover:border-[#c88b3a]" title="${t('languageSettings')}">${state.language === 'en' ? 'EN' : 'RU'}</button>`;
   const authNav = !state.user
     ? `${soundBtn}
+       ${langBtn}
        <button id="toSettings" class="ds-nav-link">${t('settings')}</button>
        <button id="toLogin" class="ds-nav-link">${t('login')}</button>
        <button id="toRegister" class="btn-ember !py-2 !px-4 !text-xs">${t('register')}</button>`
     : `${soundBtn}
+       ${langBtn}
        <button id="toProfile" class="ds-nav-link">${t('profile')}</button>
        <button id="toSettings" class="ds-nav-link">${t('settings')}</button>
        <button id="doLogout" class="ds-nav-link !text-[#c96a6a] hover:!text-[#e88585]">${t('logout')}</button>`;
