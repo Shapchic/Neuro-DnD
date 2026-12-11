@@ -1,16 +1,26 @@
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 
 from server.api import auth, users, rooms, campaigns, dice, ai, characters, images
+from server.core import storage
 from server.core.config import ROOT_DIR, IMAGES_DIR
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    await storage.room_store.flush()
+
 
 # --- App Initialization ---
 app = FastAPI(
     title="Neuro D&D API",
     description="The backend server for the Neuro D&D project.",
     version="1.0.a",
+    lifespan=lifespan,
 )
 
 # --- CORS Middleware ---

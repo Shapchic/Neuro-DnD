@@ -1,3 +1,4 @@
+import asyncio
 import re
 import uuid
 import shutil
@@ -28,7 +29,7 @@ async def create_campaign(
     if not campaigns_dir:
         raise HTTPException(status_code=400, detail="Invalid user code.")
 
-    campaigns_dir.mkdir(exist_ok=True)
+    await asyncio.to_thread(campaigns_dir.mkdir, parents=True, exist_ok=True)
 
     new_campaign_meta = CampaignMeta(
         name=request.name,
@@ -37,14 +38,12 @@ async def create_campaign(
         host_user_code=user_code,
     )
 
-    # Save meta file
     meta_path = storage.get_campaign_meta_file(user_code, str(new_campaign_meta.id))
-    storage.write_json(meta_path, new_campaign_meta.dict())
+    await storage.write_json_async(meta_path, new_campaign_meta.dict())
 
-    # Save initial empty journal
     journal_path = storage.get_campaign_journal_file(user_code, str(new_campaign_meta.id))
     initial_journal = CampaignJournal()
-    storage.write_json(journal_path, initial_journal.dict())
+    await storage.write_json_async(journal_path, initial_journal.dict())
 
     return new_campaign_meta
 
@@ -53,15 +52,22 @@ async def create_campaign(
 async def list_user_campaigns(user_code: str = Depends(get_current_user_code)):
     """Lists all campaigns belonging to the current user."""
     campaigns_dir = storage.get_campaigns_dir(user_code)
-    if not campaigns_dir or not campaigns_dir.exists():
+    if not campaigns_dir or not await storage.path_exists_async(campaigns_dir):
         return []
 
+    def _scan_meta_files():
+        return [
+            camp_dir / "meta.json"
+            for camp_dir in campaigns_dir.iterdir()
+            if camp_dir.is_dir() and (camp_dir / "meta.json").exists()
+        ]
+
+    meta_files = await asyncio.to_thread(_scan_meta_files)
     campaign_metas = []
-    for camp_dir in campaigns_dir.iterdir():
-        if camp_dir.is_dir() and (camp_dir / "meta.json").exists():
-            meta_data = storage.read_json(camp_dir / "meta.json")
-            if meta_data:
-                campaign_metas.append(CampaignMeta(**meta_data))
+    for meta_file in meta_files:
+        meta_data = await storage.read_json_async(meta_file)
+        if meta_data:
+            campaign_metas.append(CampaignMeta(**meta_data))
 
     return campaign_metas
 
@@ -78,8 +84,8 @@ async def get_campaign_details(
     if not meta_path or not journal_path:
         raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
 
-    meta_data = storage.read_json(meta_path)
-    journal_data = storage.read_json(journal_path)
+    meta_data = await storage.read_json_async(meta_path)
+    journal_data = await storage.read_json_async(journal_path)
 
     if not meta_data or not journal_data:
         raise HTTPException(status_code=404, detail="Campaign not found.")
@@ -89,27 +95,34 @@ async def get_campaign_details(
         journal=CampaignJournal(**journal_data)
     )
 
+
 @router.post("/{campaign_id}/journal", response_model=CampaignJournal)
 async def add_journal_entry(
     campaign_id: str,
     request: AddJournalEntryRequest,
     user_code: str = Depends(get_current_user_code)
 ):
-    """Adds a new entry to the campaign's journal."""
+    """Atomically adds a new entry to the campaign's journal without blocking or lost updates."""
     journal_path = storage.get_campaign_journal_file(user_code, campaign_id)
     if not journal_path:
         raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
 
-    journal_data = storage.read_json(journal_path)
-    if journal_data is None:
+    if not await storage.path_exists_async(journal_path):
         raise HTTPException(status_code=404, detail="Campaign journal not found.")
 
-    journal = CampaignJournal(**journal_data)
-    journal.entries.append(request.message)
+    result_holder = {}
 
-    storage.write_json(journal_path, journal.dict())
+    def _updater(journal_data):
+        if journal_data is None:
+            raise HTTPException(status_code=404, detail="Campaign journal not found.")
+        journal = CampaignJournal(**journal_data)
+        journal.entries.append(request.message)
+        result_holder["journal"] = journal
+        return journal.dict()
 
-    return journal
+    await storage.update_json_async(journal_path, _updater)
+    return result_holder["journal"]
+
 
 @router.post("/{campaign_id}/checkpoint")
 async def save_campaign_checkpoint(
@@ -123,7 +136,7 @@ async def save_campaign_checkpoint(
     checkpoints_dir = storage.get_campaign_checkpoints_dir(user_code, campaign_id)
     if not checkpoints_dir:
         raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
-    checkpoints_dir.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(checkpoints_dir.mkdir, parents=True, exist_ok=True)
 
     now = datetime.now(timezone.utc)
     is_auto = bool(request.is_auto) if request else False
@@ -153,7 +166,7 @@ async def save_campaign_checkpoint(
         "snapshot": request.snapshot if request else None,
     })
 
-    storage.write_json(checkpoint_file, payload)
+    await storage.write_json_async(checkpoint_file, payload)
 
     return {
         "message": "Checkpoint saved successfully",
@@ -173,18 +186,20 @@ async def list_campaign_checkpoints(
     """Lists all saved checkpoints for a campaign, newest first."""
     await get_campaign_details(campaign_id, user_code)
     checkpoints_dir = storage.get_campaign_checkpoints_dir(user_code, campaign_id)
-    if not checkpoints_dir or not checkpoints_dir.exists():
+    if not checkpoints_dir or not await storage.path_exists_async(checkpoints_dir):
         return []
 
+    cp_files = await asyncio.to_thread(lambda: list(checkpoints_dir.glob("*.json")))
     items = []
-    for cp_file in checkpoints_dir.glob("*.json"):
-        data = storage.read_json(cp_file)
+    for cp_file in cp_files:
+        data = await storage.read_json_async(cp_file)
         if not isinstance(data, dict):
             continue
         cp_id = data.get("id") or cp_file.stem
         saved_at_raw = data.get("saved_at")
         if not saved_at_raw:
-            saved_at_raw = datetime.fromtimestamp(cp_file.stat().st_mtime, tz=timezone.utc).isoformat()
+            mtime = await asyncio.to_thread(lambda p=cp_file: p.stat().st_mtime)
+            saved_at_raw = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
         items.append(
             CheckpointSummary(
                 id=cp_id,
@@ -215,10 +230,10 @@ async def delete_campaign_checkpoint(
         raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
 
     target_file = checkpoints_dir / f"{checkpoint_id}.json"
-    if not target_file.exists():
+    if not await storage.path_exists_async(target_file):
         raise HTTPException(status_code=404, detail="Checkpoint not found.")
 
-    target_file.unlink()
+    await asyncio.to_thread(target_file.unlink)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -233,18 +248,17 @@ async def delete_campaign(
         raise HTTPException(status_code=400, detail="Invalid user code.")
 
     try:
-        # Validate campaign_id format
         uuid.UUID(campaign_id)
-        campaign_path = campaigns_dir / f"camp_{campaign_id}"
-
-        if not campaign_path.exists() or not campaign_path.is_dir():
-            raise HTTPException(status_code=404, detail="Campaign not found.")
-
-        shutil.rmtree(campaign_path)
-
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
-
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
+
+    campaign_path = campaigns_dir / f"camp_{campaign_id}"
+    is_dir = await asyncio.to_thread(lambda: campaign_path.exists() and campaign_path.is_dir())
+    if not is_dir:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+
+    try:
+        await asyncio.to_thread(shutil.rmtree, campaign_path)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to delete campaign: {e}")

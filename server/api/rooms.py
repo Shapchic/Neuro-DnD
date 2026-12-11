@@ -25,7 +25,7 @@ def generate_room_code(length: int = 4) -> str:
     return ''.join(random.choices(string.ascii_uppercase + string.digits, k=length))
 
 
-def _resolve_player_hero(room_dict: dict, user_code: str) -> dict:
+async def _resolve_player_hero(room_dict: dict, user_code: str) -> dict:
     saved_heroes = room_dict.get("player_heroes") or {}
     hero = saved_heroes.get(user_code)
     if isinstance(hero, dict) and (hero.get("hero_name") or hero.get("hero_class") or hero.get("avatar_url")):
@@ -33,7 +33,7 @@ def _resolve_player_hero(room_dict: dict, user_code: str) -> dict:
 
     chars_file = storage.get_user_characters_file(user_code)
     if chars_file:
-        chars = storage.read_json(chars_file)
+        chars = await storage.read_json_async(chars_file)
         if isinstance(chars, list) and len(chars) > 0 and isinstance(chars[0], dict):
             first = chars[0]
             return {
@@ -44,7 +44,7 @@ def _resolve_player_hero(room_dict: dict, user_code: str) -> dict:
     return {}
 
 
-def _build_room_response(room_dict: dict) -> RoomDetailsResponse:
+async def _build_room_response(room_dict: dict) -> RoomDetailsResponse:
     players = list(room_dict.get("players") or [])
     ready_players = [p for p in (room_dict.get("ready_players") or []) if p in players]
     ready_set = set(ready_players)
@@ -52,10 +52,10 @@ def _build_room_response(room_dict: dict) -> RoomDetailsResponse:
     players_info: List[RoomPlayerInfo] = []
     for p_code in players:
         profile_path = storage.get_user_profile_file(p_code)
-        profile_data = storage.read_json(profile_path) if profile_path else None
+        profile_data = await storage.read_json_async(profile_path) if profile_path else None
         username = (profile_data or {}).get("username") or f"Player_{p_code[:4]}"
         user_avatar = (profile_data or {}).get("avatar_url")
-        hero_meta = _resolve_player_hero(room_dict, p_code)
+        hero_meta = await _resolve_player_hero(room_dict, p_code)
 
         players_info.append(
             RoomPlayerInfo(
@@ -87,7 +87,13 @@ def _build_room_response(room_dict: dict) -> RoomDetailsResponse:
     )
 
 
-def _store_hero_meta(room_dict: dict, user_code: str, hero_name: Optional[str], hero_class: Optional[str], avatar_url: Optional[str]):
+def _store_hero_meta(
+    room_dict: dict,
+    user_code: str,
+    hero_name: Optional[str],
+    hero_class: Optional[str],
+    avatar_url: Optional[str],
+):
     if not any([hero_name, hero_class, avatar_url]):
         return
     heroes = room_dict.setdefault("player_heroes", {})
@@ -106,45 +112,43 @@ async def create_room(
     request: CreateRoomRequest,
     user_code: str = Depends(get_current_user_code)
 ):
-    """Creates a new game room. The creator becomes the host."""
-    all_rooms = storage.get_all_rooms()
+    """Creates a new game room in the in-memory room store. The creator becomes the host."""
+    def _mutator(all_rooms: list) -> dict:
+        while True:
+            room_code = generate_room_code()
+            if not any(r.get('room_code') == room_code for r in all_rooms):
+                break
 
-    while True:
-        room_code = generate_room_code()
-        if not any(r['room_code'] == room_code for r in all_rooms):
-            break
+        new_room = Room(
+            room_code=room_code,
+            host_user_code=user_code,
+            name=request.name or f"Room {room_code}",
+            is_public=request.is_public,
+            players=[user_code],
+        )
+        room_dict = new_room.model_dump()
+        _store_hero_meta(room_dict, user_code, request.hero_name, request.hero_class, request.avatar_url)
+        all_rooms.append(room_dict)
+        return room_dict
 
-    new_room = Room(
-        room_code=room_code,
-        host_user_code=user_code,
-        name=request.name or f"Room {room_code}",
-        is_public=request.is_public,
-        players=[user_code],
-    )
-    room_dict = new_room.model_dump()
-    _store_hero_meta(room_dict, user_code, request.hero_name, request.hero_class, request.avatar_url)
-
-    all_rooms.append(room_dict)
-    storage.write_all_rooms(all_rooms)
-
-    return _build_room_response(room_dict)
+    created_room = await storage.room_store.mutate(_mutator)
+    return await _build_room_response(created_room)
 
 
 @router.get("/public", response_model=List[RoomDetailsResponse])
 async def list_public_rooms():
-    """Returns a list of all public rooms. Must be declared before /{room_code}."""
-    all_rooms = storage.get_all_rooms()
-    return [_build_room_response(r) for r in all_rooms if r.get('is_public')]
+    """Returns a list of all public rooms from memory. Must be declared before /{room_code}."""
+    all_rooms = await storage.room_store.list_rooms()
+    return [await _build_room_response(r) for r in all_rooms if r.get('is_public')]
 
 
 @router.get("/{room_code}", response_model=RoomDetailsResponse)
 async def get_room_details(room_code: str):
-    """Gets the details of a specific room, including players_info, ready_players, and chat messages."""
-    all_rooms = storage.get_all_rooms()
-    room = next((r for r in all_rooms if r['room_code'] == room_code.upper()), None)
+    """Gets the details of a specific room from memory, including players_info, ready_players, and chat messages."""
+    room = await storage.room_store.get_room(room_code)
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
-    return _build_room_response(room)
+    return await _build_room_response(room)
 
 
 @router.post("/join")
@@ -152,33 +156,36 @@ async def join_room(
     request: JoinRoomRequest,
     user_code: str = Depends(get_current_user_code)
 ):
-    """Allows a user to join an existing room."""
-    all_rooms = storage.get_all_rooms()
+    """Allows a user to join an existing room atomically."""
     target_code = request.room_code.strip().upper()
-    room_to_join = next((r for r in all_rooms if r['room_code'] == target_code), None)
 
-    if not room_to_join:
-        raise HTTPException(status_code=404, detail="Room not found")
+    def _mutator(all_rooms: list) -> dict:
+        room_to_join = next((r for r in all_rooms if r.get('room_code') == target_code), None)
+        if not room_to_join:
+            raise HTTPException(status_code=404, detail="Room not found")
 
-    if user_code not in room_to_join['players'] and len(room_to_join['players']) >= 4:
-        raise HTTPException(status_code=409, detail="Room is full")
+        if user_code not in room_to_join['players'] and len(room_to_join['players']) >= 4:
+            raise HTTPException(status_code=409, detail="Room is full")
 
-    changed = False
-    if user_code not in room_to_join['players']:
-        room_to_join['players'].append(user_code)
-        changed = True
+        if user_code not in room_to_join['players']:
+            room_to_join['players'].append(user_code)
 
-    if any([request.hero_name, request.hero_class, request.avatar_url]):
-        _store_hero_meta(room_to_join, user_code, request.hero_name, request.hero_class, request.avatar_url)
-        changed = True
+        if any([request.hero_name, request.hero_class, request.avatar_url]):
+            _store_hero_meta(
+                room_to_join,
+                user_code,
+                request.hero_name,
+                request.hero_class,
+                request.avatar_url,
+            )
+        return room_to_join
 
-    if changed:
-        storage.write_all_rooms(all_rooms)
-
+    updated_room = await storage.room_store.mutate(_mutator)
+    room_resp = await _build_room_response(updated_room)
     return {
         "message": "Successfully joined room",
         "room_code": target_code,
-        "room": _build_room_response(room_to_join).model_dump(),
+        "room": room_resp.model_dump(),
     }
 
 
@@ -188,33 +195,35 @@ async def toggle_room_ready(
     request: Optional[RoomReadyRequest] = Body(default=None),
     user_code: str = Depends(get_current_user_code),
 ):
-    """Toggles or sets the current player's ready state in a room lobby."""
-    all_rooms = storage.get_all_rooms()
+    """Toggles or sets the current player's ready state in a room lobby atomically."""
     target_code = room_code.strip().upper()
-    room = next((r for r in all_rooms if r['room_code'] == target_code), None)
-    if not room:
-        raise HTTPException(status_code=404, detail="Room not found")
 
-    if user_code not in room.get("players", []):
-        raise HTTPException(status_code=403, detail="User is not in this room")
+    def _mutator(all_rooms: list) -> dict:
+        room = next((r for r in all_rooms if r.get('room_code') == target_code), None)
+        if not room:
+            raise HTTPException(status_code=404, detail="Room not found")
 
-    ready_list = list(room.get("ready_players") or [])
-    if request and request.ready is not None:
-        desired = bool(request.ready)
-    else:
-        desired = user_code not in ready_list
+        if user_code not in room.get("players", []):
+            raise HTTPException(status_code=403, detail="User is not in this room")
 
-    if desired and user_code not in ready_list:
-        ready_list.append(user_code)
-    elif not desired and user_code in ready_list:
-        ready_list.remove(user_code)
+        ready_list = list(room.get("ready_players") or [])
+        if request and request.ready is not None:
+            desired = bool(request.ready)
+        else:
+            desired = user_code not in ready_list
 
-    room["ready_players"] = ready_list
-    if request:
-        _store_hero_meta(room, user_code, request.hero_name, request.hero_class, request.avatar_url)
+        if desired and user_code not in ready_list:
+            ready_list.append(user_code)
+        elif not desired and user_code in ready_list:
+            ready_list.remove(user_code)
 
-    storage.write_all_rooms(all_rooms)
-    return _build_room_response(room)
+        room["ready_players"] = ready_list
+        if request:
+            _store_hero_meta(room, user_code, request.hero_name, request.hero_class, request.avatar_url)
+        return room
+
+    updated_room = await storage.room_store.mutate(_mutator)
+    return await _build_room_response(updated_room)
 
 
 @router.post("/{room_code}/chat")
@@ -223,42 +232,49 @@ async def post_room_chat(
     request: RoomChatRequest,
     user_code: str = Depends(get_current_user_code),
 ):
-    """Posts a chat message to the room lobby."""
+    """Posts a chat message to the room lobby atomically."""
     text = (request.text or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="Message text cannot be empty")
 
-    all_rooms = storage.get_all_rooms()
     target_code = room_code.strip().upper()
-    room = next((r for r in all_rooms if r['room_code'] == target_code), None)
-    if not room:
-        raise HTTPException(status_code=404, detail="Room not found")
+    explicit_sender = (request.sender or "").strip()
+    fallback_sender = explicit_sender
+    if not fallback_sender:
+        existing_room = await storage.room_store.get_room(target_code)
+        if existing_room:
+            hero_meta = await _resolve_player_hero(existing_room, user_code)
+            fallback_sender = hero_meta.get("hero_name") or ""
+        if not fallback_sender:
+            profile_path = storage.get_user_profile_file(user_code)
+            profile_data = await storage.read_json_async(profile_path) if profile_path else None
+            fallback_sender = (profile_data or {}).get("username") or "Player"
 
-    if user_code not in room.get("players", []):
-        raise HTTPException(status_code=403, detail="User is not in this room")
+    def _mutator(all_rooms: list) -> tuple:
+        room = next((r for r in all_rooms if r.get('room_code') == target_code), None)
+        if not room:
+            raise HTTPException(status_code=404, detail="Room not found")
 
-    sender = (request.sender or "").strip()
-    if not sender:
-        hero_meta = _resolve_player_hero(room, user_code)
-        profile_path = storage.get_user_profile_file(user_code)
-        profile_data = storage.read_json(profile_path) if profile_path else None
-        sender = hero_meta.get("hero_name") or (profile_data or {}).get("username") or "Player"
+        if user_code not in room.get("players", []):
+            raise HTTPException(status_code=403, detail="User is not in this room")
 
-    msg = RoomChatMessage(
-        sender=sender,
-        text=text,
-        timestamp=datetime.now().strftime("%H:%M"),
-        user_code=user_code,
-    ).model_dump()
+        msg = RoomChatMessage(
+            sender=explicit_sender or fallback_sender,
+            text=text,
+            timestamp=datetime.now().strftime("%H:%M"),
+            user_code=user_code,
+        ).model_dump()
 
-    messages = list(room.get("messages") or [])
-    messages.append(msg)
-    room["messages"] = messages[-100:]
-    storage.write_all_rooms(all_rooms)
+        messages = list(room.get("messages") or [])
+        messages.append(msg)
+        room["messages"] = messages[-100:]
+        return msg, room
 
+    msg, updated_room = await storage.room_store.mutate(_mutator)
+    room_resp = await _build_room_response(updated_room)
     return {
         "message": msg,
-        "room": _build_room_response(room).model_dump(),
+        "room": room_resp.model_dump(),
     }
 
 
@@ -268,19 +284,23 @@ async def leave_room(
     user_code: str = Depends(get_current_user_code),
 ):
     """Removes the current player's ready state (and player entry if non-host) on lobby exit."""
-    all_rooms = storage.get_all_rooms()
     target_code = room_code.strip().upper()
-    room = next((r for r in all_rooms if r['room_code'] == target_code), None)
-    if not room:
+
+    def _mutator(all_rooms: list) -> bool:
+        room = next((r for r in all_rooms if r.get('room_code') == target_code), None)
+        if not room:
+            return False
+
+        ready_list = list(room.get("ready_players") or [])
+        if user_code in ready_list:
+            ready_list.remove(user_code)
+            room["ready_players"] = ready_list
+
+        if user_code != room.get("host_user_code") and user_code in room.get("players", []):
+            room["players"].remove(user_code)
+        return True
+
+    existed = await storage.room_store.mutate(_mutator)
+    if not existed:
         return {"message": "Room already removed"}
-
-    ready_list = list(room.get("ready_players") or [])
-    if user_code in ready_list:
-        ready_list.remove(user_code)
-        room["ready_players"] = ready_list
-
-    if user_code != room.get("host_user_code") and user_code in room.get("players", []):
-        room["players"].remove(user_code)
-
-    storage.write_all_rooms(all_rooms)
     return {"message": "Left room", "room_code": target_code}

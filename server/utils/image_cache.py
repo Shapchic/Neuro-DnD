@@ -4,11 +4,13 @@ import time
 import hashlib
 import shutil
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional, Dict, Any, Union
 import filelock
 
 from server.core import config
+from server.core.fs_utils import atomic_replace, get_path_lock
 
 
 def compute_prompt_hash(
@@ -63,6 +65,12 @@ class ImageCacheManager:
     def _get_lock(self) -> filelock.FileLock:
         return filelock.FileLock(str(self.lock_path), timeout=10.0)
 
+    @contextmanager
+    def _lock_index(self):
+        with get_path_lock(self.index_file):
+            with self._get_lock():
+                yield
+
     def _read_index_unlocked(self) -> Dict[str, Any]:
         if not self.index_file.exists():
             return {"version": 1, "entries": {}}
@@ -89,7 +97,7 @@ class ImageCacheManager:
                 json.dump(data, f, indent=2, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp_path, self.index_file)
+            atomic_replace(tmp_path, self.index_file)
         except Exception:
             if os.path.exists(tmp_path):
                 try:
@@ -110,7 +118,7 @@ class ImageCacheManager:
 
         prompt_hash = compute_prompt_hash(prompt, negative_prompt, seed, **kwargs)
 
-        with self._get_lock():
+        with self._lock_index():
             index = self._read_index_unlocked()
             entries = index.get("entries", {})
 
@@ -158,35 +166,36 @@ class ImageCacheManager:
         prompt_hash = compute_prompt_hash(prompt, negative_prompt, seed, **kwargs)
         target_path = self.cache_dir / f"{prompt_hash}.png"
 
-        tmp_fd, tmp_path = tempfile.mkstemp(
-            dir=self.cache_dir,
-            prefix=".img_tmp_",
-            suffix=".png",
-        )
-        try:
-            if isinstance(image_data, bytes):
-                with open(tmp_fd, "wb") as f:
-                    f.write(image_data)
-                    f.flush()
-                    os.fsync(f.fileno())
-            else:
-                os.close(tmp_fd)
-                source_path = Path(image_data)
-                shutil.copy2(source_path, tmp_path)
+        with get_path_lock(target_path):
+            tmp_fd, tmp_path = tempfile.mkstemp(
+                dir=self.cache_dir,
+                prefix=".img_tmp_",
+                suffix=".png",
+            )
+            try:
+                if isinstance(image_data, bytes):
+                    with open(tmp_fd, "wb") as f:
+                        f.write(image_data)
+                        f.flush()
+                        os.fsync(f.fileno())
+                else:
+                    os.close(tmp_fd)
+                    source_path = Path(image_data)
+                    shutil.copy2(source_path, tmp_path)
 
-            os.replace(tmp_path, target_path)
-        except Exception:
-            if os.path.exists(tmp_path):
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-            raise
+                atomic_replace(tmp_path, target_path)
+            except Exception:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                raise
 
-        file_size = target_path.stat().st_size
+            file_size = target_path.stat().st_size
         now = time.time()
 
-        with self._get_lock():
+        with self._lock_index():
             index = self._read_index_unlocked()
             entries = index.setdefault("entries", {})
             entries[prompt_hash] = {
@@ -211,7 +220,7 @@ class ImageCacheManager:
         limit_bytes = limit_mb * 1024 * 1024
         deleted_count = 0
 
-        with self._get_lock():
+        with self._lock_index():
             index = self._read_index_unlocked()
             entries = index.get("entries", {})
             if not entries:
@@ -245,8 +254,9 @@ class ImageCacheManager:
                 p = Path(entry.get("file_path", ""))
                 entry_size = entry.get("size_bytes", 0)
                 try:
-                    if p.exists():
-                        p.unlink()
+                    with get_path_lock(p):
+                        if p.exists():
+                            p.unlink()
                     del entries[h]
                     total_size -= entry_size
                     deleted_count += 1
@@ -259,22 +269,23 @@ class ImageCacheManager:
 
     def clear(self) -> int:
         deleted_count = 0
-        with self._get_lock():
+        with self._lock_index():
             index = self._read_index_unlocked()
             entries = index.get("entries", {})
             for h, entry in list(entries.items()):
                 p = Path(entry.get("file_path", ""))
                 try:
-                    if p.exists():
-                        p.unlink()
-                        deleted_count += 1
+                    with get_path_lock(p):
+                        if p.exists():
+                            p.unlink()
+                            deleted_count += 1
                 except OSError:
                     pass
             self._write_index_unlocked({"version": 1, "entries": {}})
         return deleted_count
 
     def get_stats(self) -> Dict[str, Any]:
-        with self._get_lock():
+        with self._lock_index():
             index = self._read_index_unlocked()
             entries = index.get("entries", {})
             total_bytes = sum(e.get("size_bytes", 0) for e in entries.values())
