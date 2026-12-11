@@ -3,6 +3,7 @@ import sys
 import json
 import ssl
 import uuid
+import hashlib
 import socket
 import random
 import urllib.request
@@ -38,6 +39,108 @@ def custom_getaddrinfo(host, port, *args, **kwargs):
 socket.getaddrinfo = custom_getaddrinfo
 
 
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _upload_reference_image(server: str, ref_path: Path, ref_hash: str, timeout: float) -> str:
+    """Uploads a local reference portrait to ComfyUI /upload/image with deterministic filename."""
+    ext = ref_path.suffix.lower() or ".png"
+    remote_name = f"hero_ref_{ref_hash[:16]}{ext}"
+    mime = "image/webp" if ext == ".webp" else "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
+    with open(ref_path, "rb") as f:
+        resp = requests.post(
+            f"https://{server}/upload/image",
+            files={"image": (remote_name, f, mime)},
+            data={"overwrite": "true"},
+            verify=False,
+            timeout=timeout,
+        )
+    resp.raise_for_status()
+    return resp.json().get("name") or remote_name
+
+
+def _build_qwen21_reference_workflow(
+    base_workflow: dict,
+    ref_image_name: str,
+    prompt: str,
+    negative_prompt: str,
+    resolution: int,
+    steps: int,
+    cfg: float,
+    seed: int,
+    filename_prefix: str,
+) -> dict:
+    """
+    Converts the base Qwen 2.1 Turbo workflow to use TextEncodeQwenImage21 + LoadImage
+    so the hero from `ref_image_name` preserves their exact face, hair, and outfit in the scene.
+    """
+    unet_name = base_workflow.get("1", {}).get("inputs", {}).get("unet_name", "qwen_image_2.1_turbo_Q4_K_M.gguf")
+    clip_inputs = base_workflow.get("2", {}).get("inputs", {})
+    vae_name = base_workflow.get("3", {}).get("inputs", {}).get("vae_name", "qwen_image_2.1_vae_bf16.safetensors")
+
+    return {
+        "1": {
+            "inputs": {"unet_name": unet_name},
+            "class_type": "UnetLoaderGGUF",
+        },
+        "2": {
+            "inputs": {
+                "clip_name": clip_inputs.get("clip_name", "qwen3vl_8b_int8_convrot.safetensors"),
+                "type": clip_inputs.get("type", "qwen_image"),
+                "device": clip_inputs.get("device", "default"),
+            },
+            "class_type": "CLIPLoader",
+        },
+        "3": {
+            "inputs": {"vae_name": vae_name},
+            "class_type": "VAELoader",
+        },
+        "10": {
+            "inputs": {"image": ref_image_name},
+            "class_type": "LoadImage",
+        },
+        "11": {
+            "inputs": {
+                "clip": ["2", 0],
+                "vae": ["3", 0],
+                "prompt": prompt,
+                "negative_prompt": negative_prompt,
+                "resolution": max(384, min(1024, (resolution // 32) * 32)),
+                "images": {"image_1": ["10", 0]},
+            },
+            "class_type": "TextEncodeQwenImage21",
+        },
+        "6": {
+            "inputs": {
+                "seed": seed,
+                "steps": steps,
+                "cfg": cfg,
+                "sampler_name": "euler",
+                "scheduler": "simple",
+                "denoise": 1,
+                "model": ["1", 0],
+                "positive": ["11", 0],
+                "negative": ["11", 1],
+                "latent_image": ["11", 2],
+            },
+            "class_type": "KSampler",
+        },
+        "8": {
+            "inputs": {"samples": ["6", 0], "vae": ["3", 0]},
+            "class_type": "VAEDecode",
+        },
+        "9": {
+            "inputs": {"filename_prefix": filename_prefix, "images": ["8", 0]},
+            "class_type": "SaveImage",
+        },
+    }
+
+
 def generate_image(
     prompt: str = "Питер Гриффин",
     negative_prompt: str = "размыто, низкое качество, плохое лицо, артефакты",
@@ -51,19 +154,31 @@ def generate_image(
     filename_prefix: str = "result",
     server_address: str | None = None,
     timeout: float = 20.0,
+    reference_image_path: str | Path | None = None,
 ) -> list[str]:
     """
     Генерирует изображение через ComfyUI API с использованием WebSocket
     и дискового кэширования по хэшу параметров.
+    При передаче reference_image_path использует TextEncodeQwenImage21 для сохранения внешности героя.
     """
     server = server_address or os.getenv("COMFYUI_SERVER_ADDRESS", SERVER_ADDRESS)
     client_id = str(uuid.uuid4())
+
+    ref_path: Path | None = None
+    ref_hash: str | None = None
+    if reference_image_path:
+        candidate = Path(reference_image_path)
+        if candidate.exists() and candidate.is_file():
+            ref_path = candidate
+            ref_hash = _file_sha256(candidate)
+
+    cache_prompt = f"[ref:{ref_hash[:16]}] {prompt}" if ref_hash else prompt
 
     # 0. Проверяем кэш изображений
     try:
         from server.utils import image_cache
         cached = image_cache.get_cached_image(
-            prompt=prompt,
+            prompt=cache_prompt,
             negative_prompt=negative_prompt,
             seed=seed,
             width=width,
@@ -85,27 +200,44 @@ def generate_image(
             workflow_file = script_dir_file
 
     with open(workflow_file, "r", encoding="utf-8") as f:
-        workflow = json.load(f)
+        base_workflow = json.load(f)
 
-    # 2. Настраиваем регулируемые параметры
-    if "4" in workflow and "inputs" in workflow["4"]:
-        workflow["4"]["inputs"]["text"] = prompt
+    effective_seed = seed if seed is not None else random.randint(1, 10**15)
 
-    if "5" in workflow and "inputs" in workflow["5"] and negative_prompt is not None:
-        workflow["5"]["inputs"]["text"] = negative_prompt
+    if ref_path and ref_hash:
+        remote_ref_name = _upload_reference_image(server, ref_path, ref_hash, timeout=timeout)
+        workflow = _build_qwen21_reference_workflow(
+            base_workflow=base_workflow,
+            ref_image_name=remote_ref_name,
+            prompt=prompt,
+            negative_prompt=negative_prompt or "",
+            resolution=max(width or 512, height or 512, 512),
+            steps=steps or 8,
+            cfg=cfg if cfg is not None else 1.0,
+            seed=effective_seed,
+            filename_prefix=filename_prefix or "Qwen_Image",
+        )
+    else:
+        workflow = base_workflow
+        # 2. Настраиваем регулируемые параметры
+        if "4" in workflow and "inputs" in workflow["4"]:
+            workflow["4"]["inputs"]["text"] = prompt
 
-    if "7" in workflow and "inputs" in workflow["7"]:
-        if width is not None:
-            workflow["7"]["inputs"]["width"] = width
-        if height is not None:
-            workflow["7"]["inputs"]["height"] = height
+        if "5" in workflow and "inputs" in workflow["5"] and negative_prompt is not None:
+            workflow["5"]["inputs"]["text"] = negative_prompt
 
-    if "6" in workflow and "inputs" in workflow["6"]:
-        if steps is not None:
-            workflow["6"]["inputs"]["steps"] = steps
-        if cfg is not None:
-            workflow["6"]["inputs"]["cfg"] = cfg
-        workflow["6"]["inputs"]["seed"] = seed if seed is not None else random.randint(1, 10**15)
+        if "7" in workflow and "inputs" in workflow["7"]:
+            if width is not None:
+                workflow["7"]["inputs"]["width"] = width
+            if height is not None:
+                workflow["7"]["inputs"]["height"] = height
+
+        if "6" in workflow and "inputs" in workflow["6"]:
+            if steps is not None:
+                workflow["6"]["inputs"]["steps"] = steps
+            if cfg is not None:
+                workflow["6"]["inputs"]["cfg"] = cfg
+            workflow["6"]["inputs"]["seed"] = effective_seed
 
     print(f"[*] Отправка задачи в ComfyUI ({server})...")
     print(f"    Промпт: \"{prompt}\"")
@@ -181,7 +313,7 @@ def generate_image(
         from server.utils import image_cache
         for sf in saved_files:
             cached_path = image_cache.save_to_cache(
-                prompt=prompt,
+                prompt=cache_prompt,
                 image_data=sf,
                 negative_prompt=negative_prompt,
                 seed=seed,

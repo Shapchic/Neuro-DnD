@@ -399,6 +399,50 @@ def test_image_portrait_generation_and_cache(client: TestClient, isolated_env):
         assert client.get("/data/images/image_cache_index.json").status_code == 404
 
 
+def test_image_portrait_custom_appearance_prioritized_over_default_knight(client: TestClient, isolated_env):
+    user_code, _ = _register_user(client, "GoblinMaker", "goblin@astora.org")
+    captured = {}
+
+    def fake_generate_image(**kwargs):
+        captured["prompt"] = kwargs["prompt"]
+        captured["negative_prompt"] = kwargs.get("negative_prompt")
+        out_dir = Path(kwargs.get("output_dir") or config.IMAGES_DIR)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_file = out_dir / "fake_goblin.png"
+        out_file.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRgoblin")
+        from server.utils import image_cache
+        cached = image_cache.save_to_cache(
+            prompt=kwargs["prompt"],
+            image_data=out_file,
+            negative_prompt=kwargs.get("negative_prompt"),
+            seed=kwargs.get("seed"),
+            width=kwargs.get("width"),
+            height=kwargs.get("height"),
+            steps=kwargs.get("steps"),
+            cfg=kwargs.get("cfg"),
+        )
+        return [str(cached)]
+
+    with patch("server.api.images.comfy_image.generate_image", side_effect=fake_generate_image):
+        r = client.post(
+            "/api/images/generate-portrait",
+            headers={"X-User-Code": user_code},
+            json={
+                "name": "Snaggle",
+                "race": "human",
+                "classId": "knight",
+                "appearance": "зелёный гоблин в капюшоне с кинжалом",
+                "description": "Любит золото",
+            },
+        )
+        assert r.status_code == 200, r.text
+        assert captured["prompt"].startswith("зелёный гоблин в капюшоне с кинжалом")
+        assert "solemn knight" not in captured["prompt"]
+        assert "human adventurer" not in captured["prompt"]
+        assert "dark fantasy RPG character portrait" in captured["prompt"]
+        assert "deformed face" in (captured["negative_prompt"] or "")
+
+
 def test_image_scene_generation_and_validation(client: TestClient, isolated_env):
     user_code, _ = _register_user(client, "SceneArtist", "scene@astora.org")
 
@@ -586,6 +630,259 @@ def test_ai_complete_sse_streaming_and_meta_contract(client: TestClient):
     assert done_ev["meta"]["location"] == "Мост Нежити"
     assert done_ev["meta"]["location_image"] == "/data/images/bridge.png"
     assert done_ev["image"] == "/data/images/bridge.png"
+
+
+def test_ai_complete_auto_generates_location_when_prompt_omitted_and_location_changes(client: TestClient):
+    user_code, _ = _register_user(client, "SceneExplorer", "explorer@lordran.org")
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": user_code},
+        json={"name": "Fortress", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+
+    class FakeResp:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "response": (
+                    "### Часть 1: Сцена\n"
+                    "Окно балкона открывается в лунную спальню принцессы.\n"
+                    "1. Осмотреть комнату.\n"
+                    "```json\n"
+                    '{"location": "Комната принцессы"}\n'
+                    "```"
+                )
+            }
+
+    class FakeJsonClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, json=None):
+            return FakeResp()
+
+    mock_gen = AsyncMock(return_value="/data/images/princess_room.png")
+    with patch("httpx.AsyncClient", new=FakeJsonClient), \
+         patch("server.api.ai.try_generate_scene_asset", new=mock_gen):
+        r = client.post(
+            "/api/ai/complete",
+            headers={"X-User-Code": user_code, "Accept": "application/json"},
+            json={
+                "campaign_id": camp["id"],
+                "messages": [{"role": "user", "content": "Влетаю в окно"}],
+                "context": {"location": "Крепость", "has_scene_image": True},
+            },
+        )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["meta"]["location"] == "Комната принцессы"
+    assert data["meta"]["location_image"] == "/data/images/princess_room.png"
+    assert data["image"] == "/data/images/princess_room.png"
+    mock_gen.assert_awaited_once()
+    gen_prompt = mock_gen.await_args.args[0]
+    assert "Комната принцессы" in gen_prompt
+    assert "Осмотреть комнату" not in gen_prompt
+
+
+def test_ai_complete_uses_hero_reference_portrait_when_hero_in_scene(client: TestClient, isolated_env):
+    user_code, _ = _register_user(client, "RefHero", "refhero@lordran.org")
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": user_code},
+        json={"name": "Ref Castle", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+
+    # Create a real hero portrait file inside isolated IMAGES_DIR
+    hero_png = config.IMAGES_DIR / "hero_portrait_test.png"
+    hero_png.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRhero_ref_bytes")
+
+    captured_calls = []
+
+    def fake_generate_image(**kwargs):
+        captured_calls.append(kwargs)
+        out_dir = Path(kwargs.get("output_dir") or config.IMAGES_DIR)
+        out_file = out_dir / "fake_ref_scene.png"
+        out_file.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRref_scene")
+        from server.utils import image_cache
+        ref_p = kwargs.get("reference_image_path")
+        cache_prompt = kwargs["prompt"]
+        if ref_p:
+            import image as comfy_image
+            cache_prompt = f"[ref:{comfy_image._file_sha256(Path(ref_p))[:16]}] {cache_prompt}"
+        cached = image_cache.save_to_cache(
+            prompt=cache_prompt,
+            image_data=out_file,
+            negative_prompt=kwargs.get("negative_prompt"),
+            seed=kwargs.get("seed"),
+            width=kwargs.get("width"),
+            height=kwargs.get("height"),
+            steps=kwargs.get("steps"),
+            cfg=kwargs.get("cfg"),
+        )
+        return [str(cached)]
+
+    class FakeResp:
+        status_code = 200
+        def __init__(self, hero_in_scene_val: bool, loc_name: str):
+            self._hero = hero_in_scene_val
+            self._loc = loc_name
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return {
+                "response": (
+                    "Ты входишь на балкон крепости с посохом в руках.\n"
+                    "```json\n"
+                    + json.dumps({
+                        "location": self._loc,
+                        "location_image_prompt": f"character on {self._loc} under moonlight",
+                        "hero_in_scene": self._hero,
+                    })
+                    + "\n```"
+                )
+            }
+
+    responses = [FakeResp(True, "Балкон"), FakeResp(False, "Пустой зал")]
+
+    class FakeJsonClient:
+        def __init__(self, timeout=None):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+        async def post(self, url, json=None):
+            return responses.pop(0)
+
+    with patch("httpx.AsyncClient", new=FakeJsonClient), \
+         patch("server.api.images.comfy_image.generate_image", side_effect=fake_generate_image):
+        r1 = client.post(
+            "/api/ai/complete",
+            headers={"X-User-Code": user_code, "Accept": "application/json"},
+            json={
+                "campaign_id": camp["id"],
+                "messages": [{"role": "user", "content": "Выхожу на балкон"}],
+                "context": {
+                    "location": "Крепость",
+                    "has_scene_image": True,
+                    "hero": {
+                        "name": "Лира",
+                        "race": "Эльф",
+                        "class": "Чародей",
+                        "appearance": "рыжие кудрявые волосы, синий амулет, деревянный посох",
+                        "avatar_url": "/data/images/hero_portrait_test.png",
+                    },
+                },
+            },
+        )
+        r2 = client.post(
+            "/api/ai/complete",
+            headers={"X-User-Code": user_code, "Accept": "application/json"},
+            json={
+                "campaign_id": camp["id"],
+                "messages": [{"role": "user", "content": "Осматриваю пустой зал"}],
+                "context": {
+                    "location": "Балкон",
+                    "has_scene_image": True,
+                    "hero": {
+                        "name": "Лира",
+                        "avatar_url": "/data/images/hero_portrait_test.png",
+                    },
+                },
+            },
+        )
+
+    assert r1.status_code == 200, r1.text
+    assert r2.status_code == 200, r2.text
+    assert len(captured_calls) == 2
+    assert captured_calls[0].get("reference_image_path") == hero_png.resolve()
+    assert "reference image" in captured_calls[0]["prompt"]
+    assert "рыжие кудрявые волосы" in captured_calls[0]["prompt"]
+    assert captured_calls[1].get("reference_image_path") is None
+
+
+def test_ai_complete_sse_retries_once_on_transient_500(client: TestClient, monkeypatch):
+    import httpx
+    import server.api.ai as ai_mod
+
+    monkeypatch.setattr(ai_mod, "OLLAMA_TRANSIENT_RETRY_DELAY", 0.0)
+    user_code, _ = _register_user(client, "RetryHero", "retry@lordran.org")
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": user_code},
+        json={"name": "Retry Keep", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+
+    attempts = 0
+
+    class FakeStreamResponse:
+        def __init__(self, should_fail: bool):
+            self.status_code = 500 if should_fail else 200
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                req = httpx.Request("POST", "http://ollama.test/api/generate")
+                resp = httpx.Response(self.status_code, request=req)
+                raise httpx.HTTPStatusError("VRAM reload 500", request=req, response=resp)
+
+        async def aiter_lines(self):
+            yield json.dumps({"response": "Дверь открывается.\n", "done": False})
+            yield json.dumps({"response": '```json\n{"location": "Зал"}\n```', "done": True})
+
+    class FakeStreamCtx:
+        def __init__(self, should_fail: bool):
+            self.should_fail = should_fail
+
+        async def __aenter__(self):
+            return FakeStreamResponse(self.should_fail)
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class FakeAsyncClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def stream(self, method, url, json=None):
+            nonlocal attempts
+            attempts += 1
+            return FakeStreamCtx(should_fail=(attempts == 1))
+
+    with patch("httpx.AsyncClient", new=FakeAsyncClient), \
+         patch("server.api.ai.try_generate_scene_asset", new=AsyncMock(return_value="/data/images/hall.png")):
+        resp = client.post(
+            "/api/ai/complete",
+            headers={"X-User-Code": user_code, "Accept": "text/event-stream"},
+            json={
+                "campaign_id": camp["id"],
+                "messages": [{"role": "user", "content": "Вхожу в зал"}],
+                "context": {"location": "Порог", "has_scene_image": True},
+            },
+        )
+
+    assert resp.status_code == 200
+    assert attempts == 2
+    events = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
+    done_events = [e for e in events if e.get("done") is True]
+    assert len(done_events) == 1
+    assert "Дверь открывается." in done_events[0]["text"]
+    assert done_events[0]["meta"]["location_image"] == "/data/images/hall.png"
 
 
 def test_ai_complete_json_mode_and_hp_change_mapping(client: TestClient):

@@ -242,7 +242,7 @@ export function renderSceneImageCard() {
           src="${escapeHtml(active.src)}"
           alt="${escapeHtml(active.title)}"
           onerror="this.onerror=null;this.src='${DEFAULT_SCENE_IMAGE}'"
-          class="w-full h-full object-cover pixel-art vivid-art transition-all duration-700 group-hover:scale-105"
+          class="w-full h-full object-cover object-[center_28%] pixel-art vivid-art transition-all duration-700 group-hover:scale-105"
         />
         <div class="absolute inset-0 bg-gradient-to-t from-[#0b0d10]/90 via-[#0b0d10]/15 to-transparent pointer-events-none"></div>
 
@@ -293,9 +293,23 @@ export function renderSceneImageCard() {
             <div class="font-display text-[10px] uppercase tracking-[0.22em] text-[#c88b3a]">${escapeHtml(getTypeLabel(active.type))}${active.time ? ` &bull; ${escapeHtml(active.time)}` : ''}</div>
             <div id="sceneCaptionEl" class="font-lore text-lg sm:text-xl text-[#f3ead8] leading-tight truncate">${escapeHtml(active.title)}</div>
           </div>
-          <span class="text-[11px] font-display uppercase tracking-wider px-2.5 py-1 bg-[#0b0d10]/85 border border-[#c88b3a]/40 text-[#e2d9c8] shrink-0">
-            ${t('enlargeBtn')}
-          </span>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              id="redrawSceneBtn"
+              data-redraw-scene
+              ${state.isRolling || state.isGeneratingImage ? 'disabled' : ''}
+              class="text-[11px] font-display uppercase tracking-wider px-2.5 py-1 bg-[#0b0d10]/85 border border-[#c88b3a]/40 text-[#ffcf7a] hover:border-[#c88b3a] hover:bg-[#1a150e] transition-colors ${
+                state.isRolling || state.isGeneratingImage ? 'opacity-45 cursor-not-allowed pointer-events-none' : ''
+              }"
+              title="${t('redrawSceneBtn')}"
+            >
+              ${t('redrawSceneBtn')}
+            </button>
+            <span class="text-[11px] font-display uppercase tracking-wider px-2.5 py-1 bg-[#0b0d10]/85 border border-[#c88b3a]/40 text-[#e2d9c8]">
+              ${t('enlargeBtn')}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -329,10 +343,18 @@ export function renderSceneImageCard() {
 }
 
 export function bindSceneImageEvents(root = document) {
+  const redrawBtn = root.querySelector('#redrawSceneBtn');
+  if (redrawBtn) {
+    redrawBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      document.dispatchEvent(new CustomEvent('neuro-dnd:redraw-scene'));
+    });
+  }
+
   const openBtn = root.querySelector('#openSceneLightbox');
   if (openBtn) {
     openBtn.addEventListener('click', (e) => {
-      if (e.target instanceof Element && e.target.closest('[data-select-scene-img]')) return;
+      if (e.target instanceof Element && e.target.closest('[data-select-scene-img], [data-redraw-scene]')) return;
       const active = getActiveSceneEntry();
       const list = getCampaignImages();
       const idx = list.findIndex((item) => item.id === active.id);

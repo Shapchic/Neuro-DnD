@@ -467,6 +467,11 @@ export function createCharacterPage() {
 
               <div class="space-y-3 text-left">
                 <div>
+                  <label class="block text-[11px] uppercase tracking-[0.14em] text-[#c88b3a] mb-1.5">${t('appearancePromptLabel')}</label>
+                  <textarea id="charAppearancePrompt" rows="3" placeholder="${t('appearancePromptPlaceholder')}" class="ds-input !text-xs resize-y">${escapeHtml(draft.appearance || '')}</textarea>
+                </div>
+
+                <div>
                   <label class="block text-[11px] uppercase tracking-[0.14em] text-[#9c9484] mb-1.5">${t('portraitUrl')}</label>
                   <input id="charAvatarUrl" type="text" value="${escapeHtml(draft.avatarUrl || '')}" placeholder="https://..." class="ds-input !text-xs" />
                 </div>
