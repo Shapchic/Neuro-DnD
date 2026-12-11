@@ -33,11 +33,11 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "IMAGES_DIR", images_dir)
     monkeypatch.setattr(config, "CACHE_DIR", cache_dir)
     monkeypatch.setattr(config, "IMAGE_CACHE_DIR", images_dir)
-    monkeypatch.setattr(config, "IMAGE_CACHE_INDEX_FILE", images_dir / "cache_index.json")
+    monkeypatch.setattr(config, "IMAGE_CACHE_INDEX_FILE", cache_dir / "image_cache_index.json")
 
     test_cache = ImageCacheManager(
         cache_dir=images_dir,
-        index_file=images_dir / "cache_index.json",
+        index_file=cache_dir / "image_cache_index.json",
         max_size_mb=128,
         enabled=True,
     )
@@ -162,12 +162,23 @@ def test_rooms_public_route_and_lobby_sync(client: TestClient):
     )
     assert r_priv.status_code == 200
 
-    # /api/rooms/public must only list the public room
+    # /api/rooms/public must only list the public room and must NOT expose user_code or lobby chat messages
     r_list = client.get("/api/rooms/public")
     assert r_list.status_code == 200
     listed = r_list.json()
     assert len(listed) == 1
-    assert listed[0]["room_code"] == room_code
+    pub_summary = listed[0]
+    assert pub_summary["room_code"] == room_code
+    assert pub_summary["players_count"] == 1
+    assert pub_summary["max_players"] == 4
+    for forbidden_field in ("host_user_code", "players", "ready_players", "players_info", "messages"):
+        assert forbidden_field not in pub_summary
+
+    # Unauthenticated GET /api/rooms/{code} must return 401
+    assert client.get(f"/api/rooms/{room_code}").status_code == 401
+
+    # Authenticated non-member GET /api/rooms/{code} must return 403
+    assert client.get(f"/api/rooms/{room_code}", headers={"X-User-Code": guest_code}).status_code == 403
 
     # Guest joins with hero metadata
     r_join = client.post(
@@ -203,7 +214,7 @@ def test_rooms_public_route_and_lobby_sync(client: TestClient):
     assert r_chat.json()["message"]["text"] == "Praise the Sun!"
 
     # Polling GET /api/rooms/{code} returns players_info, ready_players, messages
-    r_poll = client.get(f"/api/rooms/{room_code}")
+    r_poll = client.get(f"/api/rooms/{room_code}", headers={"X-User-Code": host_code})
     assert r_poll.status_code == 200
     poll_data = r_poll.json()
     assert len(poll_data["players_info"]) == 2
@@ -211,13 +222,25 @@ def test_rooms_public_route_and_lobby_sync(client: TestClient):
     assert len(poll_data["messages"]) == 1
     assert poll_data["messages"][0]["text"] == "Praise the Sun!"
 
-    # Empty chat rejected
+    # Empty chat rejected by Pydantic validation
     r_bad_chat = client.post(
         f"/api/rooms/{room_code}/chat",
         headers={"X-User-Code": host_code},
         json={"text": "   "},
     )
-    assert r_bad_chat.status_code == 400
+    assert r_bad_chat.status_code == 422
+
+    # Guest leaves room -> removed from ready_players & players, host remains, guest gets 403 again
+    r_leave = client.post(
+        f"/api/rooms/{room_code}/leave",
+        headers={"X-User-Code": guest_code},
+    )
+    assert r_leave.status_code == 200
+    assert client.get(f"/api/rooms/{room_code}", headers={"X-User-Code": guest_code}).status_code == 403
+    r_after_leave = client.get(f"/api/rooms/{room_code}", headers={"X-User-Code": host_code}).json()
+    assert guest_code not in r_after_leave["players"]
+    assert guest_code not in r_after_leave["ready_players"]
+    assert host_code in r_after_leave["players"]
 
 
 # =====================================================================
@@ -304,6 +327,7 @@ def test_campaign_checkpoints_crud(client: TestClient):
     assert r_list.status_code == 200
     cps = r_list.json()
     assert any(c["id"] == "cp_bonfire_1" and c["snapshot"]["heroCurrentHp"] == 24 for c in cps)
+    assert all("/" not in (c.get("file") or "") and "\\" not in (c.get("file") or "") for c in cps)
 
     r_del = client.delete(f"/api/campaigns/{camp_id}/checkpoints/cp_bonfire_1", headers={"X-User-Code": user_code})
     assert r_del.status_code == 204
@@ -369,6 +393,81 @@ def test_image_portrait_generation_and_cache(client: TestClient, isolated_env):
         r_static = client.get(d1["url"])
         assert r_static.status_code == 200
         assert r_static.content.startswith(b"\x89PNG")
+
+        # Verify cache index file is NOT exposed via /data/images/
+        assert client.get("/data/images/cache_index.json").status_code == 404
+        assert client.get("/data/images/image_cache_index.json").status_code == 404
+
+
+def test_image_scene_generation_and_validation(client: TestClient, isolated_env):
+    user_code, _ = _register_user(client, "SceneArtist", "scene@astora.org")
+
+    def fake_generate_image(**kwargs):
+        out_dir = Path(kwargs.get("output_dir") or config.IMAGES_DIR)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_file = out_dir / "fake_scene.png"
+        out_file.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRscene")
+        from server.utils import image_cache
+        cached = image_cache.save_to_cache(
+            prompt=kwargs["prompt"],
+            image_data=out_file,
+            negative_prompt=kwargs.get("negative_prompt"),
+            seed=kwargs.get("seed"),
+            width=kwargs.get("width"),
+            height=kwargs.get("height"),
+            steps=kwargs.get("steps"),
+            cfg=kwargs.get("cfg"),
+        )
+        return [str(cached)]
+
+    with patch("server.api.images.comfy_image.generate_image", side_effect=fake_generate_image):
+        r_scene = client.post(
+            "/api/images/generate-scene",
+            headers={"X-User-Code": user_code},
+            json={
+                "prompt": "Ruined stone bridge in fog",
+                "kind": "location",
+                "title": "Stone Bridge",
+                "width": 768,
+                "height": 512,
+            },
+        )
+        assert r_scene.status_code == 200
+        body = r_scene.json()
+        assert body["kind"] == "location"
+        assert body["title"] == "Stone Bridge"
+        assert body["url"].startswith("/data/images/")
+
+    # Invalid dimensions -> 422
+    r_too_big = client.post(
+        "/api/images/generate-portrait",
+        headers={"X-User-Code": user_code},
+        json={"name": "Giant", "width": 4096, "height": 512},
+    )
+    assert r_too_big.status_code == 422
+
+    r_too_small = client.post(
+        "/api/images/generate-scene",
+        headers={"X-User-Code": user_code},
+        json={"prompt": "Tiny", "width": 64, "height": 64},
+    )
+    assert r_too_small.status_code == 422
+
+
+def test_register_validation_rejects_short_password_and_bad_email(client: TestClient):
+    r_bad_pass = client.post("/api/auth/register", json={
+        "username": "WeakUser",
+        "email": "weak@astora.org",
+        "password": "123",
+    })
+    assert r_bad_pass.status_code == 422
+
+    r_bad_email = client.post("/api/auth/register", json={
+        "username": "BadEmailUser",
+        "email": "not-an-email",
+        "password": "Password123!",
+    })
+    assert r_bad_email.status_code == 422
 
 
 def test_image_portrait_offline_returns_503(client: TestClient):
@@ -542,6 +641,382 @@ def test_ai_complete_json_mode_and_hp_change_mapping(client: TestClient):
     assert data["meta"]["hp_delta"] == -5
     assert data["meta"]["location"] == "Чумной город"
     assert data["meta"]["inventory_add"] == ["Противоядие"]
+
+
+def test_ai_sse_queue_overload_returns_503(client: TestClient, monkeypatch):
+    from server.core.limiter import InferenceLimiter
+
+    user_code, _ = _register_user(client, "OverloadUser", "overload@lordran.org")
+    camp = client.post(
+        "/api/campaigns",
+        headers={"X-User-Code": user_code},
+        json={"name": "Busy Keep", "tone": "dark_fantasy", "difficulty": "medium"},
+    ).json()
+
+    tiny_limiter = InferenceLimiter(max_concurrent_text=0, text_timeout=0.05)
+    monkeypatch.setattr("server.api.ai.gpu_limiter", tiny_limiter)
+
+    r = client.post(
+        "/api/ai/complete",
+        headers={"X-User-Code": user_code, "Accept": "text/event-stream"},
+        json={
+            "campaign_id": camp["id"],
+            "messages": [{"role": "user", "content": "Hello"}],
+        },
+    )
+    assert r.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_ai_sse_releases_limiter_on_early_abort_and_unstarted_close(isolated_env, monkeypatch):
+    import asyncio
+    from starlette.requests import Request
+    from server.api.ai import get_ai_completion
+    from server.core.limiter import InferenceLimiter
+    from server.core.models import (
+        AICompleteRequest,
+        CampaignDetailsResponse,
+        CampaignJournal,
+        CampaignMeta,
+        Message,
+        UserSettings,
+    )
+
+    limiter = InferenceLimiter(max_concurrent_text=1, text_timeout=0.5)
+    aexit_calls = 0
+    orig_acquire = limiter.acquire_text_slot
+
+    def spy_acquire_text_slot(timeout=None):
+        inner_cm = orig_acquire(timeout=timeout)
+
+        class SpySlotCM:
+            async def __aenter__(self):
+                return await inner_cm.__aenter__()
+
+            async def __aexit__(self, exc_type, exc, tb):
+                nonlocal aexit_calls
+                aexit_calls += 1
+                return await inner_cm.__aexit__(exc_type, exc, tb)
+
+        return SpySlotCM()
+
+    monkeypatch.setattr(limiter, "acquire_text_slot", spy_acquire_text_slot)
+    monkeypatch.setattr("server.api.ai.gpu_limiter", limiter)
+
+    mock_campaign = CampaignDetailsResponse(
+        meta=CampaignMeta(name="SSE Leak Test", host_user_code="u1"),
+        journal=CampaignJournal(entries=[]),
+    )
+    mock_settings = UserSettings(language="ru")
+
+    class SlowStreamResponse:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        async def aiter_lines(self):
+            yield json.dumps({"response": "First chunk ", "done": False})
+            await asyncio.sleep(5)
+            yield json.dumps({"response": "Second chunk", "done": True})
+
+    class FastStreamResponse:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        async def aiter_lines(self):
+            yield json.dumps({"response": "Done chunk", "done": True})
+
+    class SlowStreamCtx:
+        async def __aenter__(self):
+            return SlowStreamResponse()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class FastStreamCtx:
+        async def __aenter__(self):
+            return FastStreamResponse()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class SlowClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def stream(self, method, url, json=None):
+            return SlowStreamCtx()
+
+    class FastClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def stream(self, method, url, json=None):
+            return FastStreamCtx()
+
+    def _make_sse_request() -> Request:
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/ai/complete",
+            "headers": [(b"accept", b"text/event-stream")],
+        }
+        return Request(scope)
+
+    req_model = AICompleteRequest(
+        campaign_id="11111111-1111-1111-1111-111111111111",
+        messages=[Message(role="user", content="Step forward")],
+    )
+
+    with patch("server.api.ai.get_campaign_details", new=AsyncMock(return_value=mock_campaign)), \
+         patch("server.api.ai.get_user_settings", new=AsyncMock(return_value=mock_settings)):
+        # Case 0: normal full stream + background task
+        with patch("httpx.AsyncClient", new=FastClient):
+            aexit_calls = 0
+            resp0 = await get_ai_completion(req_model, user_code="u1", http_request=_make_sse_request())
+            assert limiter.get_stats()["text"]["active"] == 1
+            chunks0 = [c async for c in resp0.body_iterator]
+            assert any("Done chunk" in c for c in chunks0)
+            if resp0.background is not None:
+                await resp0.background()
+            assert aexit_calls == 1
+            assert limiter.get_stats()["text"]["active"] == 0
+            assert limiter._get_text_semaphore()._value == limiter.max_concurrent_text
+
+        with patch("httpx.AsyncClient", new=SlowClient):
+            # Case 1: unstarted aclose() before first __anext__() + background task
+            aexit_calls = 0
+            resp1 = await get_ai_completion(req_model, user_code="u1", http_request=_make_sse_request())
+            assert limiter.get_stats()["text"]["active"] == 1
+            await resp1.body_iterator.aclose()
+            if resp1.background is not None:
+                await resp1.background()
+            assert aexit_calls == 1
+            assert limiter.get_stats()["text"]["active"] == 0
+            assert limiter._get_text_semaphore()._value == limiter.max_concurrent_text
+
+            # Case 2: mid-stream aclose() after receiving one chunk + background task
+            aexit_calls = 0
+            resp2 = await get_ai_completion(req_model, user_code="u1", http_request=_make_sse_request())
+            assert limiter.get_stats()["text"]["active"] == 1
+            first_chunk = await resp2.body_iterator.__anext__()
+            assert "First" in first_chunk
+            await resp2.body_iterator.aclose()
+            if resp2.background is not None:
+                await resp2.background()
+            assert aexit_calls == 1
+            assert limiter.get_stats()["text"]["active"] == 0
+            assert limiter._get_text_semaphore()._value == limiter.max_concurrent_text
+
+            # Case 3: task cancellation while waiting for next chunk + background task
+            aexit_calls = 0
+            resp3 = await get_ai_completion(req_model, user_code="u1", http_request=_make_sse_request())
+            assert limiter.get_stats()["text"]["active"] == 1
+            await resp3.body_iterator.__anext__()
+            task = asyncio.create_task(resp3.body_iterator.__anext__())
+            await asyncio.sleep(0.02)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await resp3.body_iterator.aclose()
+            if resp3.background is not None:
+                await resp3.background()
+            assert aexit_calls == 1
+            assert limiter.get_stats()["text"]["active"] == 0
+            assert limiter._get_text_semaphore()._value == limiter.max_concurrent_text
+
+
+def test_remaining_models_validation(client: TestClient):
+    user_code, _ = _register_user(client, "Validator", "val@lordran.org")
+
+    # Empty and whitespace-only campaign fields -> 422
+    for bad_camp in (
+        {"name": "", "tone": "dark_fantasy", "difficulty": "medium"},
+        {"name": "   ", "tone": "dark_fantasy", "difficulty": "medium"},
+        {"name": "Valid", "tone": "   ", "difficulty": "medium"},
+        {"name": "Valid", "tone": "dark_fantasy", "difficulty": "   "},
+    ):
+        assert client.post(
+            "/api/campaigns",
+            headers={"X-User-Code": user_code},
+            json=bad_camp,
+        ).status_code == 422
+
+    # Empty and whitespace-only username update -> 422; avatar_url only -> 200
+    assert client.put(
+        "/api/users/profile",
+        headers={"X-User-Code": user_code},
+        json={"username": ""},
+    ).status_code == 422
+    assert client.put(
+        "/api/users/profile",
+        headers={"X-User-Code": user_code},
+        json={"username": "   "},
+    ).status_code == 422
+    assert client.put(
+        "/api/users/profile",
+        headers={"X-User-Code": user_code},
+        json={"avatar_url": "https://example.com/avatar.webp"},
+    ).status_code == 200
+
+    # Explicit username=None with avatar_url must keep existing username intact and not corrupt profile
+    r_null_user = client.put(
+        "/api/users/profile",
+        headers={"X-User-Code": user_code},
+        json={"username": None, "avatar_url": "data:image/png;base64,AAAA"},
+    )
+    assert r_null_user.status_code == 200
+    assert r_null_user.json()["username"] == "Validator"
+    assert r_null_user.json()["avatar_url"] == "data:image/png;base64,AAAA"
+    r_me = client.get("/api/auth/me", headers={"X-User-Code": user_code})
+    assert r_me.status_code == 200
+    assert r_me.json()["username"] == "Validator"
+    assert r_me.json()["avatar_url"] == "data:image/png;base64,AAAA"
+
+    # Empty/whitespace messages and invalid roles in AI complete -> 422
+    assert client.post(
+        "/api/ai/complete",
+        headers={"X-User-Code": user_code},
+        json={"campaign_id": "11111111-1111-1111-1111-111111111111", "messages": []},
+    ).status_code == 422
+    for bad_msg in (
+        {"role": "user", "content": ""},
+        {"role": "user", "content": "   "},
+        {"role": "   ", "content": "Hello"},
+        {"role": "admin", "content": "Hello"},
+    ):
+        assert client.post(
+            "/api/ai/complete",
+            headers={"X-User-Code": user_code},
+            json={"campaign_id": "11111111-1111-1111-1111-111111111111", "messages": [bad_msg]},
+        ).status_code == 422
+
+    # Whitespace-only or overlong room name, and invalid join room_code -> 422; 110-char name -> 200
+    assert client.post(
+        "/api/rooms",
+        headers={"X-User-Code": user_code},
+        json={"is_public": True, "name": "   "},
+    ).status_code == 422
+    assert client.post(
+        "/api/rooms",
+        headers={"X-User-Code": user_code},
+        json={"is_public": True, "name": "A" * 110},
+    ).status_code == 200
+    assert client.post(
+        "/api/rooms",
+        headers={"X-User-Code": user_code},
+        json={"is_public": True, "name": "R" * 121},
+    ).status_code == 422
+    assert client.post(
+        "/api/rooms/join",
+        headers={"X-User-Code": user_code},
+        json={"room_code": "   "},
+    ).status_code == 422
+    assert client.post(
+        "/api/rooms/join",
+        headers={"X-User-Code": user_code},
+        json={"room_code": " a "},
+    ).status_code == 422
+
+    # Unified 422 validation for whitespace-only CharacterItem.name, CharacterPayload.name, RegisterRequest.username, GenerateSceneImageRequest.prompt
+    assert client.post(
+        "/api/characters",
+        headers={"X-User-Code": user_code},
+        json={"name": "ItemTest", "inventory": [{"name": "   ", "equipped": True}]},
+    ).status_code == 422
+    assert client.post(
+        "/api/characters",
+        headers={"X-User-Code": user_code},
+        json={"name": "   "},
+    ).status_code == 422
+    assert client.post(
+        "/api/auth/register",
+        json={"username": "   ", "email": "ws@lordran.org", "password": "Password123!"},
+    ).status_code == 422
+    assert client.post(
+        "/api/images/generate-scene",
+        headers={"X-User-Code": user_code},
+        json={"prompt": "   "},
+    ).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_concurrent_registration_prevents_toctou_race(isolated_env):
+    import asyncio
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as async_client:
+        # 5 concurrent registrations with identical email
+        email_tasks = [
+            async_client.post(
+                "/api/auth/register",
+                json={"username": f"RaceUser{i}", "email": "race@lordran.org", "password": "Password123!"},
+            )
+            for i in range(5)
+        ]
+        email_resps = await asyncio.gather(*email_tasks)
+        email_codes = sorted(r.status_code for r in email_resps)
+        assert email_codes == [200, 409, 409, 409, 409]
+
+        # 5 concurrent registrations with identical username (different emails)
+        user_tasks = [
+            async_client.post(
+                "/api/auth/register",
+                json={"username": "SameKnight", "email": f"knight{i}@lordran.org", "password": "Password123!"},
+            )
+            for i in range(5)
+        ]
+        user_resps = await asyncio.gather(*user_tasks)
+        user_codes = sorted(r.status_code for r in user_resps)
+        assert user_codes == [200, 409, 409, 409, 409]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_username_rename_prevents_toctou_race(isolated_env):
+    import asyncio
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as async_client:
+        r_a = await async_client.post(
+            "/api/auth/register",
+            json={"username": "RenameA", "email": "rename_a@lordran.org", "password": "Password123!"},
+        )
+        r_b = await async_client.post(
+            "/api/auth/register",
+            json={"username": "RenameB", "email": "rename_b@lordran.org", "password": "Password123!"},
+        )
+        assert r_a.status_code == 200 and r_b.status_code == 200
+        code_a = r_a.json()["user_code"]
+        code_b = r_b.json()["user_code"]
+
+        resps = await asyncio.gather(
+            async_client.put(
+                "/api/users/profile",
+                headers={"X-User-Code": code_a},
+                json={"username": "ContestedHero"},
+            ),
+            async_client.put(
+                "/api/users/profile",
+                headers={"X-User-Code": code_b},
+                json={"username": "contestedhero"},
+            ),
+        )
+        assert sorted(r.status_code for r in resps) == [200, 409]
 
 
 def test_ai_status_endpoint(client: TestClient):

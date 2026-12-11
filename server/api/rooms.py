@@ -13,6 +13,7 @@ from server.core.models import (
     RoomChatRequest,
     RoomChatMessage,
     RoomPlayerInfo,
+    PublicRoomSummary,
     RoomDetailsResponse,
 )
 from server.api.auth import get_current_user_code
@@ -135,19 +136,38 @@ async def create_room(
     return await _build_room_response(created_room)
 
 
-@router.get("/public", response_model=List[RoomDetailsResponse])
+@router.get("/public", response_model=List[PublicRoomSummary])
 async def list_public_rooms():
-    """Returns a list of all public rooms from memory. Must be declared before /{room_code}."""
+    """Returns a sanitized public summary of open rooms without user_code or chat messages. Must be declared before /{room_code}."""
     all_rooms = await storage.room_store.list_rooms()
-    return [await _build_room_response(r) for r in all_rooms if r.get('is_public')]
+    summaries: List[PublicRoomSummary] = []
+    for r in all_rooms:
+        if not r.get('is_public'):
+            continue
+        summaries.append(
+            PublicRoomSummary(
+                room_code=r["room_code"],
+                name=r.get("name"),
+                is_public=True,
+                players_count=len(r.get("players") or []),
+                max_players=4,
+                created_at=r.get("created_at") or datetime.utcnow(),
+            )
+        )
+    return summaries
 
 
 @router.get("/{room_code}", response_model=RoomDetailsResponse)
-async def get_room_details(room_code: str):
-    """Gets the details of a specific room from memory, including players_info, ready_players, and chat messages."""
+async def get_room_details(
+    room_code: str,
+    user_code: str = Depends(get_current_user_code),
+):
+    """Gets the details of a specific room for a room member, including players_info, ready_players, and chat messages."""
     room = await storage.room_store.get_room(room_code)
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
+    if user_code not in room.get("players", []):
+        raise HTTPException(status_code=403, detail="User is not in this room")
     return await _build_room_response(room)
 
 

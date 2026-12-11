@@ -45,7 +45,7 @@ IMAGE_QUEUE_TIMEOUT_SECONDS = float(os.getenv("IMAGE_QUEUE_TIMEOUT_SECONDS", "60
 # --- Image Caching ---
 ENABLE_IMAGE_CACHE = os.getenv("ENABLE_IMAGE_CACHE", "true").lower() in ("true", "1", "yes")
 IMAGE_CACHE_DIR = Path(os.getenv("IMAGE_CACHE_DIR", str(IMAGES_DIR)))
-IMAGE_CACHE_INDEX_FILE = IMAGE_CACHE_DIR / "cache_index.json"
+IMAGE_CACHE_INDEX_FILE = Path(os.getenv("IMAGE_CACHE_INDEX_FILE", str(CACHE_DIR / "image_cache_index.json")))
 MAX_IMAGE_CACHE_MB = int(os.getenv("MAX_IMAGE_CACHE_MB", "1024"))
 
 # --- Security ---
