@@ -26,8 +26,22 @@ EXAMPLES_FILE = PROMPTS_DIR / "examples.md"
 # --- AI Inference Services (Tailscale) ---
 # 1. Ollama (Text generation via Qwen)
 QWEN_API_URL = os.getenv("QWEN_API_URL", "http://100.126.92.69:11434/api/generate")
+
+
+def _derive_chat_api_url(url: str) -> str:
+    if url.endswith("/api/generate"):
+        return url[: -len("/api/generate")] + "/api/chat"
+    return url
+
+
+QWEN_CHAT_API_URL = os.getenv("QWEN_CHAT_API_URL") or _derive_chat_api_url(QWEN_API_URL)
 QWEN_TEXT_MODEL = os.getenv("QWEN_TEXT_MODEL", "qwen-text")
 QWEN_TIMEOUT = float(os.getenv("QWEN_TIMEOUT", "120.0"))
+QWEN_NUM_CTX = int(os.getenv("QWEN_NUM_CTX", "5120"))
+QWEN_KEEP_ALIVE = os.getenv("QWEN_KEEP_ALIVE", "2m")
+QWEN_TEMPERATURE = float(os.getenv("QWEN_TEMPERATURE", "0.85"))
+QWEN_TOP_P = float(os.getenv("QWEN_TOP_P", "0.92"))
+QWEN_REPEAT_PENALTY = float(os.getenv("QWEN_REPEAT_PENALTY", "1.08"))
 
 # 2. ComfyUI (Image generation)
 COMFYUI_SERVER_ADDRESS = os.getenv("COMFYUI_SERVER_ADDRESS", "mrskele.tail5c1221.ts.net")

@@ -30,7 +30,7 @@ class UserProfile(BaseModel):
 
 class UserSettings(BaseModel):
     theme: str = "dark"
-    language: str = "en"
+    language: str = "ru"
     # other settings can be added here
 
 class Message(BaseModel):
@@ -352,6 +352,7 @@ class AICompleteRequest(BaseModel):
     campaign_id: str = Field(..., min_length=1, max_length=64)
     messages: List[Message] = Field(..., min_length=1, max_length=50)
     context: Optional[Dict[str, Any]] = None
+    defer_images: bool = False
 
 class AICompleteResponse(BaseModel):
     text: str
