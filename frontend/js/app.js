@@ -12,6 +12,8 @@ import {
   restoreCampaignCheckpoint,
   deleteCampaignCheckpoint,
   listCampaignCheckpoints,
+  buildCheckpointPayload,
+  mergeServerCheckpoints,
 } from './state.js';
 import { api } from './api.js';
 import { t, HERO_SCENES } from './i18n.js';
@@ -68,6 +70,7 @@ import {
   computeMaxHp,
   loadCharacters,
   saveCharacters,
+  fetchAndSyncCharacters,
   createEmptyDraft,
   getRaceName,
   getClassName,
@@ -127,6 +130,62 @@ function stopLobbyPolling() {
   }
 }
 
+function getActiveHeroRoomMeta() {
+  const hero = getActiveHero();
+  if (!hero) return null;
+  return {
+    hero_name: hero.name || null,
+    hero_class: getClassName(hero.classId),
+    avatar_url: hero.avatarUrl || null,
+  };
+}
+
+function renderLobbyChatRows(chatBox, messages) {
+  if (!chatBox) return;
+  const sysRow = document.createElement('div');
+  sysRow.className = 'text-[#c88b3a] italic text-xs';
+  sysRow.textContent = `${t('system')}: ${t('youJoined')}`;
+
+  const rows = [sysRow];
+  (messages || []).forEach((msg) => {
+    const row = document.createElement('div');
+    const senderSpan = document.createElement('span');
+    senderSpan.className = 'font-display text-xs text-[#9cb3a6]';
+    senderSpan.textContent = `${msg.sender}:`;
+
+    const textSpan = document.createElement('span');
+    textSpan.className = 'text-[#e2d9c8] ml-1';
+    textSpan.textContent = msg.text;
+
+    const timeSpan = document.createElement('span');
+    timeSpan.className = 'text-[10px] text-[#6d675e] ml-1.5';
+    timeSpan.textContent = msg.timestamp || '';
+
+    row.append(senderSpan, textSpan, timeSpan);
+    rows.push(row);
+  });
+
+  chatBox.replaceChildren(...rows);
+  chatBox.scrollTop = chatBox.scrollHeight;
+}
+
+function applyLobbyReadyUi() {
+  const btn = qs('#toggleReady');
+  if (btn) {
+    btn.textContent = state.isLobbyReady ? `${t('ready')} ✓` : t('notReady');
+    btn.className = `${state.isLobbyReady ? 'btn-ember' : 'btn-iron'} w-full`;
+  }
+  const host = qs('#lobbyPlayersHost');
+  if (host) host.innerHTML = renderLobbyPlayersMarkup();
+
+  const startBtn = qs('#startGame');
+  if (startBtn) {
+    startBtn.disabled = !state.isLobbyReady;
+    startBtn.classList.toggle('opacity-45', !state.isLobbyReady);
+    startBtn.classList.toggle('cursor-not-allowed', !state.isLobbyReady);
+  }
+}
+
 async function pollLobbyRoom(notifyManual = false) {
   if (state.currentPage !== 'lobby' || !state.currentRoom?.room_code) {
     stopLobbyPolling();
@@ -139,47 +198,37 @@ async function pollLobbyRoom(notifyManual = false) {
       players: state.currentRoom.players || [],
       ready: state.currentRoom.ready_players || [],
       info: state.currentRoom.players_info || [],
-      msgs: (state.currentRoom.messages || []).length,
+      msgs: state.currentRoom.messages || [],
     });
     const prevCount = (state.currentRoom.players || []).length;
     const fresh = await api.getRoomDetails(state.currentRoom.room_code);
     if (!fresh) return;
 
     state.currentRoom = fresh;
+    if (state.user?.user_code && Array.isArray(fresh.ready_players)) {
+      state.isLobbyReady = fresh.ready_players.includes(state.user.user_code);
+    }
+
     const nextSig = JSON.stringify({
       players: fresh.players || [],
       ready: fresh.ready_players || [],
       info: fresh.players_info || [],
-      msgs: (fresh.messages || []).length,
+      msgs: fresh.messages || [],
     });
     const nextCount = (fresh.players || []).length;
 
     if (nextSig !== prevSig || notifyManual) {
-      const host = qs('#lobbyPlayersHost');
+      applyLobbyReadyUi();
       const cnt = qs('#lobbyPlayersCount');
-      if (host) host.innerHTML = renderLobbyPlayersMarkup();
       if (cnt) cnt.textContent = String(nextCount);
 
-      // Если сервер отдаёт общий чат комнаты (fresh.messages) — синхронизируем его точечно
-      if (Array.isArray(fresh.messages) && fresh.messages.length > 0) {
+      if (Array.isArray(fresh.messages)) {
         state.lobbyMessages = fresh.messages.map((m) => ({
           sender: m.sender || m.username || t('companionWord'),
           text: m.text || m.content || '',
           timestamp: m.timestamp || '',
         }));
-        const chatBox = qs('#lobbyChatBox');
-        if (chatBox) {
-          chatBox.innerHTML = `<div class="text-[#c88b3a] italic text-xs">${t('system')}: ${t('youJoined')}</div>`;
-          state.lobbyMessages.forEach((msg) => {
-            const row = document.createElement('div');
-            row.innerHTML = `<span class="font-display text-xs text-[#9cb3a6]"></span><span class="text-[#e2d9c8] ml-1"></span><span class="text-[10px] text-[#6d675e] ml-1.5"></span>`;
-            row.children[0].textContent = `${msg.sender}:`;
-            row.children[1].textContent = msg.text;
-            row.children[2].textContent = msg.timestamp;
-            chatBox.appendChild(row);
-          });
-          chatBox.scrollTop = chatBox.scrollHeight;
-        }
+        renderLobbyChatRows(qs('#lobbyChatBox'), state.lobbyMessages);
       }
 
       saveActiveSession();
@@ -264,10 +313,10 @@ async function handleStartCampaign(form) {
     state.currentCampaign = newCampaign;
     state.campaigns = await api.getCampaigns().catch(() => state.campaigns);
 
-    const newRoom = await api.createRoom(isPublic, newCampaign.name);
+    const newRoom = await api.createRoom(isPublic, newCampaign.name, getActiveHeroRoomMeta());
     state.currentRoom = newRoom;
     state.isLobbyReady = false;
-    state.lobbyMessages = [];
+    state.lobbyMessages = Array.isArray(newRoom?.messages) ? newRoom.messages : [];
     state.chatMessages = [];
     state.journalEntries = [];
     state.pendingCheck = null;
@@ -287,7 +336,10 @@ async function handleStartCampaign(form) {
     if (plot) {
       api.addJournalEntry(newCampaign.id, 'assistant', plot).catch(() => {});
     }
-    saveCampaignCheckpoint(newCampaign.id);
+    const initCp = saveCampaignCheckpoint(newCampaign.id);
+    if (initCp) {
+      api.saveServerCheckpoint(newCampaign.id, buildCheckpointPayload(initCp)).catch(() => {});
+    }
 
     showToast('Комната создана. Можно звать спутников.', 'success');
     go('lobby');
@@ -305,17 +357,37 @@ async function handleJoinRoom(roomId) {
   if (!code) return;
 
   try {
-    await api.joinRoom(code);
-    state.currentRoom = await api.getRoomDetails(code);
+    const joinRes = await api.joinRoom(code, getActiveHeroRoomMeta());
+    state.currentRoom = joinRes?.room || (await api.getRoomDetails(code));
+    state.isLobbyReady = Boolean(
+      state.user?.user_code &&
+        Array.isArray(state.currentRoom?.ready_players) &&
+        state.currentRoom.ready_players.includes(state.user.user_code)
+    );
+    state.lobbyMessages = Array.isArray(state.currentRoom?.messages)
+      ? state.currentRoom.messages.map((m) => ({
+          sender: m.sender || t('companionWord'),
+          text: m.text || '',
+          timestamp: m.timestamp || '',
+        }))
+      : [];
     go('lobby');
   } catch (error) {
     showToast(`${t('error')}: ${error.message}`, 'error');
   }
 }
 
-function syncUserCharacters() {
+async function syncUserCharacters() {
   const code = state.user?.user_code || 'guest';
-  state.characters = loadCharacters(code);
+  if (state.user) {
+    try {
+      state.characters = await fetchAndSyncCharacters(api, code);
+    } catch {
+      state.characters = loadCharacters(code);
+    }
+  } else {
+    state.characters = loadCharacters(code);
+  }
   if (!state.characters.some((c) => c.id === state.selectedCharacterId)) {
     state.selectedCharacterId = state.characters[0]?.id || null;
   }
@@ -331,14 +403,14 @@ function openCharacterCreator(existingId = null, returnPage = 'profile') {
   if (existingId) {
     const found = state.characters.find((c) => c.id === existingId);
     if (!found) return;
-    state.characterDraft = normalizeCharacter(JSON.parse(JSON.stringify(found)));
+    state.characterDraft = normalizeCharacter(structuredClone(found));
   } else {
     state.characterDraft = createEmptyDraft('knight');
   }
   go('create-character');
 }
 
-function handleSaveCharacter() {
+async function handleSaveCharacter() {
   const draft = state.characterDraft;
   if (!draft) return;
 
@@ -355,22 +427,49 @@ function handleSaveCharacter() {
     description: (draft.description || '').trim(),
   });
 
-  const existingIdx = state.characters.findIndex((c) => c.id === normalized.id);
-  if (existingIdx >= 0) {
-    state.characters[existingIdx] = normalized;
-    showToast(`Персонаж «${name}» обновлён.`, 'success');
-  } else {
-    state.characters.unshift(normalized);
-    showToast(`Персонаж «${name}» создан.`, 'success');
+  const saveBtn = qs('#saveCharacterBtn');
+  if (saveBtn) saveBtn.disabled = true;
+
+  try {
+    const existingIdx = state.characters.findIndex((c) => c.id === normalized.id);
+    let savedHero = normalized;
+
+    if (state.user) {
+      if (existingIdx >= 0) {
+        try {
+          savedHero = normalizeCharacter(await api.updateCharacter(normalized.id, normalized));
+        } catch (err) {
+          if (/404|not found/i.test(err?.message || '')) {
+            savedHero = normalizeCharacter(await api.createCharacter(normalized));
+          } else {
+            throw err;
+          }
+        }
+      } else {
+        savedHero = normalizeCharacter(await api.createCharacter(normalized));
+      }
+    }
+
+    if (existingIdx >= 0) {
+      state.characters[existingIdx] = savedHero;
+      showToast(`Персонаж «${name}» обновлён.`, 'success');
+    } else {
+      state.characters.unshift(savedHero);
+      showToast(`Персонаж «${name}» создан.`, 'success');
+    }
+
+    state.selectedCharacterId = savedHero.id;
+    state.characterDraft = null;
+    persistCharacters();
+
+    const targetPage = state.characterReturnPage || 'profile';
+    state.characterReturnPage = 'profile';
+    go(targetPage);
+  } catch (error) {
+    showToast(`${t('error')}: ${error.message}`, 'error');
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
   }
-
-  state.selectedCharacterId = normalized.id;
-  state.characterDraft = null;
-  persistCharacters();
-
-  const targetPage = state.characterReturnPage || 'profile';
-  state.characterReturnPage = 'profile';
-  go(targetPage);
 }
 
 async function handleDeleteCharacter(charId) {
@@ -384,13 +483,22 @@ async function handleDeleteCharacter(charId) {
   });
   if (!ok) return;
 
-  state.characters = state.characters.filter((c) => c.id !== charId);
-  if (state.selectedCharacterId === charId) {
-    state.selectedCharacterId = state.characters[0]?.id || null;
+  try {
+    if (state.user) {
+      await api.deleteCharacter(charId).catch((err) => {
+        if (!/404|not found/i.test(err?.message || '')) throw err;
+      });
+    }
+    state.characters = state.characters.filter((c) => c.id !== charId);
+    if (state.selectedCharacterId === charId) {
+      state.selectedCharacterId = state.characters[0]?.id || null;
+    }
+    persistCharacters();
+    showToast(`Персонаж «${target.name}» удалён.`, 'info');
+    render(false);
+  } catch (error) {
+    showToast(`${t('error')}: ${error.message}`, 'error');
   }
-  persistCharacters();
-  showToast(`Персонаж «${target.name}» удалён.`, 'info');
-  render(false);
 }
 
 async function handleLogin(form) {
@@ -403,7 +511,7 @@ async function handleLogin(form) {
     storage.saveUserCode(user_code);
     state.user = profile;
     state.campaigns = await api.getCampaigns().catch(() => []);
-    syncUserCharacters();
+    await syncUserCharacters();
     showToast(`С возвращением, ${profile.username}.`, 'success');
     go('landing');
   } catch (error) {
@@ -448,7 +556,7 @@ async function handleRegister(form) {
     storage.saveUserCode(user_code);
     state.user = profile;
     state.campaigns = [];
-    syncUserCharacters();
+    await syncUserCharacters();
     showToast(`Аккаунт «${username}» создан. Добро пожаловать к костру.`, 'success');
     go('landing');
   } catch (error) {
@@ -543,9 +651,17 @@ async function handleSelectCampaign(campaignId, checkpointId = null) {
   const found = (state.campaigns || []).find((c) => String(c.id) === String(campaignId));
   if (!found) return;
   state.currentCampaign = found;
+  if (state.user) {
+    const srvList = await api.listServerCheckpoints(found.id).catch(() => []);
+    mergeServerCheckpoints(found.id, srvList);
+  }
   const restored = restoreCampaignCheckpoint(found.id, checkpointId);
   if (restored) {
     persistCharacters();
+    const activeHero = getActiveHero();
+    if (state.user && activeHero?.id) {
+      api.updateCharacter(activeHero.id, activeHero).catch(() => {});
+    }
   } else {
     // Если локального кэша нет (другой браузер / очищен кэш) — подгружаем журнал кампании с сервера
     try {
@@ -565,7 +681,7 @@ async function handleSelectCampaign(campaignId, checkpointId = null) {
     }
   }
   try {
-    state.currentRoom = await api.createRoom(true, found.name);
+    state.currentRoom = await api.createRoom(true, found.name, getActiveHeroRoomMeta());
     state.isLobbyReady = false;
     state.lobbyMessages = [];
     if (restored) {
@@ -769,13 +885,20 @@ function bindEvents() {
     btn.addEventListener('click', () => handleSelectCampaign(btn.dataset.id));
   });
   document.querySelectorAll('[data-action="open-checkpoints"]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const id = btn.dataset.id;
       const name = btn.dataset.name || '';
+      if (state.user) {
+        const srvList = await api.listServerCheckpoints(id).catch(() => []);
+        mergeServerCheckpoints(id, srvList);
+      }
       openCheckpointsModal(id, {
         campaignName: name,
         canCreate: false,
         onRollback: (cpId) => handleSelectCampaign(id, cpId),
+        onDelete: (cpId) => {
+          if (state.user) api.deleteServerCheckpoint(id, cpId).catch(() => {});
+        },
         onListChange: () => render(false),
       });
     });
@@ -814,25 +937,31 @@ function bindEvents() {
     }
   });
 
-  on('toggleReady', 'click', () => {
-    state.isLobbyReady = !state.isLobbyReady;
-
+  on('toggleReady', 'click', async () => {
+    const nextReady = !state.isLobbyReady;
     const btn = qs('#toggleReady');
-    if (btn) {
-      btn.textContent = state.isLobbyReady ? `${t('ready')} ✓` : t('notReady');
-      btn.className = `${state.isLobbyReady ? 'btn-ember' : 'btn-iron'} w-full`;
-    }
+    if (btn) btn.disabled = true;
 
-    const host = qs('#lobbyPlayersHost');
-    if (host) host.innerHTML = renderLobbyPlayersMarkup();
-
-    const startBtn = qs('#startGame');
-    if (startBtn) {
-      startBtn.disabled = !state.isLobbyReady;
-      startBtn.classList.toggle('opacity-45', !state.isLobbyReady);
-      startBtn.classList.toggle('cursor-not-allowed', !state.isLobbyReady);
+    try {
+      if (state.user && state.currentRoom?.room_code) {
+        const fresh = await api.toggleRoomReady(state.currentRoom.room_code, {
+          ready: nextReady,
+          ...(getActiveHeroRoomMeta() || {}),
+        });
+        state.currentRoom = fresh;
+        state.isLobbyReady = Array.isArray(fresh.ready_players)
+          ? fresh.ready_players.includes(state.user.user_code)
+          : nextReady;
+      } else {
+        state.isLobbyReady = nextReady;
+      }
+      applyLobbyReadyUi();
+      saveActiveSession();
+    } catch (error) {
+      showToast(`${t('error')}: ${error.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
-    saveActiveSession();
   });
 
   on('refreshLobbyBtn', 'click', () => pollLobbyRoom(true));
@@ -841,6 +970,9 @@ function bindEvents() {
   }
 
   on('leave', 'click', () => {
+    if (state.user && state.currentRoom?.room_code) {
+      api.leaveRoom(state.currentRoom.room_code).catch(() => {});
+    }
     state.isLobbyReady = false;
     state.lobbyMessages = [];
     go('landing');
@@ -864,7 +996,10 @@ function bindEvents() {
       recordVisitedLocation(state.currentSceneCaption || state.currentRoom?.name || state.currentCampaign?.name || 'Костёр');
     }
     state.justDied = false;
-    saveCampaignCheckpoint(state.currentCampaign?.id, { isAuto: true });
+    const startCp = saveCampaignCheckpoint(state.currentCampaign?.id, { isAuto: true });
+    if (startCp && state.user && state.currentCampaign?.id) {
+      api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(startCp)).catch(() => {});
+    }
     sound.playChime();
     go('game');
   });
@@ -874,32 +1009,49 @@ function bindEvents() {
 
   const lobbyChatForm = qs('#lobbyChatForm');
   if (lobbyChatForm) {
-    lobbyChatForm.addEventListener('submit', (e) => {
+    lobbyChatForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const inp = qs('#lobbyMsg');
+      const sendBtn = qs('#lobbySend');
       const text = inp ? inp.value.trim() : '';
       if (!text) return;
 
       const activeHero = (state.characters || []).find((c) => c.id === state.selectedCharacterId);
-      const msg = {
-        sender: activeHero?.name || state.user?.username || t('you'),
-        text,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      };
-      state.lobbyMessages.push(msg);
-      sound.playClick();
+      const senderName = activeHero?.name || state.user?.username || t('you');
 
-      if (lobbyChatBox) {
-        const row = document.createElement('div');
-        row.innerHTML = `<span class="font-display text-xs text-[#9cb3a6]"></span><span class="text-[#e2d9c8] ml-1"></span><span class="text-[10px] text-[#6d675e] ml-1.5"></span>`;
-        row.children[0].textContent = `${msg.sender}:`;
-        row.children[1].textContent = msg.text;
-        row.children[2].textContent = msg.timestamp;
-        lobbyChatBox.appendChild(row);
-        lobbyChatBox.scrollTop = lobbyChatBox.scrollHeight;
+      if (sendBtn) sendBtn.disabled = true;
+      try {
+        if (state.user && state.currentRoom?.room_code) {
+          const res = await api.sendRoomChat(state.currentRoom.room_code, text, senderName);
+          if (res?.room) {
+            state.currentRoom = res.room;
+            state.lobbyMessages = Array.isArray(res.room.messages)
+              ? res.room.messages.map((m) => ({
+                  sender: m.sender || senderName,
+                  text: m.text || '',
+                  timestamp: m.timestamp || '',
+                }))
+              : state.lobbyMessages;
+          } else if (res?.message) {
+            state.lobbyMessages.push(res.message);
+          }
+        } else {
+          state.lobbyMessages.push({
+            sender: senderName,
+            text,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          });
+        }
+        sound.playClick();
+        renderLobbyChatRows(lobbyChatBox, state.lobbyMessages);
+        saveActiveSession();
+        inp.value = '';
+        inp.focus();
+      } catch (error) {
+        showToast(`${t('error')}: ${error.message}`, 'error');
+      } finally {
+        if (sendBtn) sendBtn.disabled = false;
       }
-      inp.value = '';
-      inp.focus();
     });
   }
 
@@ -1042,20 +1194,24 @@ function bindEvents() {
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     state.journalEntries.unshift({ title: 'Чекпоинт у костра сохранён', time });
     saveActiveSession();
-    saveCampaignCheckpoint(state.currentCampaign?.id, { isAuto: false });
-    if (state.currentCampaign?.id) {
-      api.saveServerCheckpoint(state.currentCampaign.id).catch(() => {});
+    const cp = saveCampaignCheckpoint(state.currentCampaign?.id, { isAuto: false });
+    if (state.user && state.currentCampaign?.id) {
+      api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(cp)).catch(() => {});
     }
     sound.playChime();
     showToast('Ручной чекпоинт сохранён.', 'success');
     updateGamePanels();
   });
 
-  const openCheckpointsForActive = () => {
+  const openCheckpointsForActive = async () => {
     const campId = state.currentCampaign?.id;
     if (!campId) {
       showToast('Активная кампания не найдена.', 'error');
       return;
+    }
+    if (state.user) {
+      const srvList = await api.listServerCheckpoints(campId).catch(() => []);
+      mergeServerCheckpoints(campId, srvList);
     }
     openCheckpointsModal(campId, {
       campaignName: state.currentCampaign?.name || '',
@@ -1063,8 +1219,10 @@ function bindEvents() {
       onCreate: (label) => {
         const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         state.journalEntries.unshift({ title: label ? `Чекпоинт: ${label}` : 'Чекпоинт у костра сохранён', time });
-        saveCampaignCheckpoint(campId, { isAuto: false, label });
-        api.saveServerCheckpoint(campId).catch(() => {});
+        const cp = saveCampaignCheckpoint(campId, { isAuto: false, label });
+        if (state.user) {
+          api.saveServerCheckpoint(campId, buildCheckpointPayload(cp)).catch(() => {});
+        }
         saveActiveSession();
         sound.playConfirm();
         showToast('Чекпоинт сохранён.', 'success');
@@ -1074,9 +1232,16 @@ function bindEvents() {
         const restored = restoreCampaignCheckpoint(campId, cpId);
         if (!restored) return;
         persistCharacters();
+        const activeHero = getActiveHero();
+        if (state.user && activeHero?.id) {
+          api.updateCharacter(activeHero.id, activeHero).catch(() => {});
+        }
         sound.playConfirm();
         showToast(`Откат к «${restored.label || 'чекпоинту'}» выполнен.`, 'success');
         updateGamePanels();
+      },
+      onDelete: (cpId) => {
+        if (state.user) api.deleteServerCheckpoint(campId, cpId).catch(() => {});
       },
       onListChange: () => {
         const cpBadge = qs('#checkpointsCountBadge');
@@ -1099,6 +1264,10 @@ function bindEvents() {
         const restored = restoreCampaignCheckpoint(campId, aliveCp.id);
         if (!restored) return;
         persistCharacters();
+        const activeHero = getActiveHero();
+        if (state.user && activeHero?.id) {
+          api.updateCharacter(activeHero.id, activeHero).catch(() => {});
+        }
         sound.playConfirm();
         showToast(`Возвращение к костру: «${restored.label || 'чекпоинт'}».`, 'success');
         updateGamePanels();
@@ -1496,15 +1665,43 @@ function bindEvents() {
       });
     }
 
-    on('stubGenerateAvatar', 'click', () => {
-      const raceLabel = getRaceName(draft.race);
-      const classLabel = getClassName(draft.classId);
-      const heroName = draft.name ? `«${draft.name}»` : 'героя';
-      showToast(
-        `Генерация портрета ${heroName} (${raceLabel}, ${classLabel}) — заглушка, скоро подключится к сервису изображений.`,
-        'info',
-        4500
-      );
+    on('stubGenerateAvatar', 'click', async () => {
+      if (!state.user) {
+        showToast('Войдите в аккаунт для генерации портрета.', 'info');
+        return;
+      }
+      const genBtn = qs('#stubGenerateAvatar');
+      const prevText = genBtn ? genBtn.textContent : '';
+      if (genBtn) {
+        genBtn.disabled = true;
+        genBtn.textContent = 'Генерация...';
+      }
+      try {
+        const res = await api.generatePortrait({
+          name: draft.name || '',
+          race: draft.race,
+          classId: draft.classId,
+          description: draft.description || '',
+        });
+        if (res?.url) {
+          draft.avatarUrl = res.url;
+          const urlInput = qs('#charAvatarUrl');
+          if (urlInput) urlInput.value = res.url;
+          refreshDraftAvatar();
+          sound.playChime();
+          showToast(
+            res.cached ? 'Портрет загружен из кэша.' : 'Портрет героя сгенерирован!',
+            'success'
+          );
+        }
+      } catch (error) {
+        showToast(`Не удалось сгенерировать портрет: ${error.message}`, 'error', 4500);
+      } finally {
+        if (genBtn) {
+          genBtn.disabled = false;
+          genBtn.textContent = prevText || t('generateBtn');
+        }
+      }
     });
 
     on('charRace', 'change', (e) => {
@@ -1585,7 +1782,7 @@ async function init() {
     try {
       state.user = await api.getMe();
       state.campaigns = await api.getCampaigns();
-      syncUserCharacters();
+      await syncUserCharacters();
       api.updateUserSettings(state.theme, state.language).catch(() => {});
     } catch {
       storage.removeUserCode();

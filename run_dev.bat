@@ -1,4 +1,28 @@
 @echo off
+chcp 65001 >nul
+title Neuro-DnD Backend Server
+
+if not exist .venv (
+    echo [!] Virtual environment .venv not found. Please run setup.bat first.
+    pause
+    exit /b 1
+)
+
 call .venv\Scripts\activate
-echo Starting server on http://0.0.0.0:8000
-uvicorn server.main:app --host 0.0.0.0 --port 8000 --reload
+
+REM Ensure service folders exist
+if not exist "data\images" mkdir "data\images"
+if not exist "data\cache" mkdir "data\cache"
+
+echo ==============================================================
+echo   NEURO-DND: Backend Server & Local AI Inference Engine
+echo ==============================================================
+echo   Web UI:        http://localhost:8000/
+echo   API Docs:      http://localhost:8000/docs
+echo   AI Status:     http://localhost:8000/api/ai/status
+echo   System Health: http://localhost:8000/api/health
+echo ==============================================================
+echo.
+
+uvicorn server.main:app --host 0.0.0.0 --port 8000 --reload --timeout-keep-alive 120 --limit-concurrency 50
+

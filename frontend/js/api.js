@@ -108,11 +108,47 @@ export const api = {
       body: { message: { role, content } },
     }),
 
-  saveServerCheckpoint: (campaignId) =>
-    api.fetchJSON(`/campaigns/${campaignId}/checkpoint`, { method: 'POST' }),
+  saveServerCheckpoint: (campaignId, payload = null) =>
+    api.fetchJSON(`/campaigns/${campaignId}/checkpoint`, {
+      method: 'POST',
+      body: payload || {},
+    }),
+
+  listServerCheckpoints: (campaignId) =>
+    api.fetchJSON(`/campaigns/${campaignId}/checkpoints`),
+
+  deleteServerCheckpoint: (campaignId, checkpointId) =>
+    api.fetchJSON(`/campaigns/${campaignId}/checkpoints/${checkpointId}`, {
+      method: 'DELETE',
+    }),
 
   deleteCampaign: (campaignId) =>
     api.fetchJSON(`/campaigns/${campaignId}`, { method: 'DELETE' }),
+
+  getCharacters: () => api.fetchJSON('/characters'),
+
+  createCharacter: (payload) =>
+    api.fetchJSON('/characters', { method: 'POST', body: payload }),
+
+  updateCharacter: (characterId, payload) =>
+    api.fetchJSON(`/characters/${characterId}`, { method: 'PUT', body: payload }),
+
+  deleteCharacter: (characterId) =>
+    api.fetchJSON(`/characters/${characterId}`, { method: 'DELETE' }),
+
+  generatePortrait: (payload) =>
+    api.fetchJSON('/images/generate-portrait', {
+      method: 'POST',
+      body: payload,
+      timeoutMs: MASTER_TIMEOUT_MS,
+    }),
+
+  generateSceneImage: (payload) =>
+    api.fetchJSON('/images/generate-scene', {
+      method: 'POST',
+      body: payload,
+      timeoutMs: MASTER_TIMEOUT_MS,
+    }),
 
   updateProfile: (username) =>
     api.fetchJSON('/users/profile', { method: 'PUT', body: { username } }),
@@ -191,8 +227,20 @@ export const api = {
         const payloadStr = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed;
         if (!payloadStr || payloadStr === '[DONE]') return;
 
+        let obj = null;
         try {
-          const obj = JSON.parse(payloadStr);
+          obj = JSON.parse(payloadStr);
+        } catch {
+          // Если сервер шлёт чистый текстовый поток без JSON-обёртки
+          fullText += payloadStr;
+          if (onToken) onToken(stripTrailingMetaBlock(fullText));
+          return;
+        }
+
+        if (obj && typeof obj === 'object') {
+          if (obj.error) {
+            throw new Error(String(obj.error));
+          }
           const chunk = obj.token ?? obj.delta ?? obj.chunk ?? obj.response ?? '';
           if (typeof chunk === 'string' && chunk) {
             fullText += chunk;
@@ -204,10 +252,6 @@ export const api = {
           if (obj.meta && typeof obj.meta === 'object') finalMeta = obj.meta;
           if (obj.image) finalImage = obj.image;
           if (Array.isArray(obj.images)) finalImages = obj.images;
-        } catch {
-          // Если сервер шлёт чистый текстовый поток без JSON-обёртки
-          fullText += payloadStr;
-          if (onToken) onToken(stripTrailingMetaBlock(fullText));
         }
       };
 
@@ -251,15 +295,33 @@ export const api = {
     }
   },
 
-  createRoom: (isPublic, name) =>
-    api.fetchJSON('/rooms', { method: 'POST', body: { is_public: isPublic, name } }),
+  createRoom: (isPublic, name, heroMeta = null) =>
+    api.fetchJSON('/rooms', {
+      method: 'POST',
+      body: { is_public: isPublic, name, ...(heroMeta || {}) },
+    }),
 
-  joinRoom: (roomCode) =>
-    api.fetchJSON('/rooms/join', { method: 'POST', body: { room_code: roomCode } }),
+  joinRoom: (roomCode, heroMeta = null) =>
+    api.fetchJSON('/rooms/join', {
+      method: 'POST',
+      body: { room_code: roomCode, ...(heroMeta || {}) },
+    }),
 
   getRoomDetails: (roomCode) => api.fetchJSON(`/rooms/${roomCode}`),
 
   getPublicRooms: () => api.fetchJSON('/rooms/public'),
+
+  toggleRoomReady: (roomCode, payload = {}) =>
+    api.fetchJSON(`/rooms/${roomCode}/ready`, { method: 'POST', body: payload }),
+
+  sendRoomChat: (roomCode, text, sender = null) =>
+    api.fetchJSON(`/rooms/${roomCode}/chat`, {
+      method: 'POST',
+      body: sender ? { text, sender } : { text },
+    }),
+
+  leaveRoom: (roomCode) =>
+    api.fetchJSON(`/rooms/${roomCode}/leave`, { method: 'POST' }),
 
   rollDice: (sides) =>
     api.fetchJSON('/dice/roll', { method: 'POST', body: { sides } }),

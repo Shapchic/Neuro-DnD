@@ -1,6 +1,8 @@
+import re
 import uuid
 import shutil
-from datetime import datetime
+from datetime import datetime, timezone
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Body
 from starlette.responses import Response
 from starlette import status
@@ -8,7 +10,8 @@ from starlette import status
 from server.core import storage
 from server.core.models import (
     CreateCampaignRequest, CampaignMeta, CampaignJournal, Message,
-    CampaignDetailsResponse, AddJournalEntryRequest
+    CampaignDetailsResponse, AddJournalEntryRequest,
+    SaveCheckpointRequest, CheckpointSummary,
 )
 from server.api.auth import get_current_user_code
 
@@ -111,22 +114,112 @@ async def add_journal_entry(
 @router.post("/{campaign_id}/checkpoint")
 async def save_campaign_checkpoint(
     campaign_id: str,
+    request: Optional[SaveCheckpointRequest] = Body(default=None),
     user_code: str = Depends(get_current_user_code)
 ):
-    """Saves a snapshot of the current campaign state."""
-    # For this project, the journal is saved on every update, so this is more of a placeholder.
-    # A full implementation would save the journal and meta to a timestamped file.
+    """Saves a snapshot of the current campaign state (meta, journal, and optional client UI snapshot)."""
     campaign_details = await get_campaign_details(campaign_id, user_code)
 
-    checkpoints_dir = journal_path = storage.get_campaign_journal_file(user_code, campaign_id).parent / "checkpoints"
-    checkpoints_dir.mkdir(exist_ok=True)
+    checkpoints_dir = storage.get_campaign_checkpoints_dir(user_code, campaign_id)
+    if not checkpoints_dir:
+        raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
+    checkpoints_dir.mkdir(parents=True, exist_ok=True)
 
-    timestamp = datetime.utcnow().strftime("%Y-%m-%dT%H-%M-%SZ")
-    checkpoint_file = checkpoints_dir / f"{timestamp}.json"
+    now = datetime.now(timezone.utc)
+    is_auto = bool(request.is_auto) if request else False
+    raw_id = (request.id or "").strip() if request else ""
+    if raw_id and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", raw_id):
+        cp_id = raw_id
+    elif is_auto:
+        cp_id = "cp_auto"
+    else:
+        cp_id = f"cp_{int(now.timestamp() * 1000)}"
 
-    storage.write_json(checkpoint_file, campaign_details.dict())
+    label = (request.label or "").strip() if request else ""
+    if not label:
+        label = (
+            f"Автосохранение • {campaign_details.meta.name}"
+            if is_auto
+            else f"Костёр • {campaign_details.meta.name}"
+        )
 
-    return {"message": "Checkpoint saved successfully", "file": str(checkpoint_file)}
+    checkpoint_file = checkpoints_dir / f"{cp_id}.json"
+    payload = campaign_details.model_dump()
+    payload.update({
+        "id": cp_id,
+        "label": label,
+        "is_auto": is_auto,
+        "saved_at": now.isoformat(),
+        "snapshot": request.snapshot if request else None,
+    })
+
+    storage.write_json(checkpoint_file, payload)
+
+    return {
+        "message": "Checkpoint saved successfully",
+        "id": cp_id,
+        "label": label,
+        "is_auto": is_auto,
+        "saved_at": now.isoformat(),
+        "file": str(checkpoint_file),
+    }
+
+
+@router.get("/{campaign_id}/checkpoints", response_model=list[CheckpointSummary])
+async def list_campaign_checkpoints(
+    campaign_id: str,
+    user_code: str = Depends(get_current_user_code),
+):
+    """Lists all saved checkpoints for a campaign, newest first."""
+    await get_campaign_details(campaign_id, user_code)
+    checkpoints_dir = storage.get_campaign_checkpoints_dir(user_code, campaign_id)
+    if not checkpoints_dir or not checkpoints_dir.exists():
+        return []
+
+    items = []
+    for cp_file in checkpoints_dir.glob("*.json"):
+        data = storage.read_json(cp_file)
+        if not isinstance(data, dict):
+            continue
+        cp_id = data.get("id") or cp_file.stem
+        saved_at_raw = data.get("saved_at")
+        if not saved_at_raw:
+            saved_at_raw = datetime.fromtimestamp(cp_file.stat().st_mtime, tz=timezone.utc).isoformat()
+        items.append(
+            CheckpointSummary(
+                id=cp_id,
+                label=data.get("label") or cp_id,
+                is_auto=bool(data.get("is_auto", cp_id == "cp_auto")),
+                saved_at=saved_at_raw,
+                file=str(cp_file),
+                snapshot=data.get("snapshot"),
+            )
+        )
+
+    items.sort(key=lambda x: x.saved_at, reverse=True)
+    return items[:12]
+
+
+@router.delete("/{campaign_id}/checkpoints/{checkpoint_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_campaign_checkpoint(
+    campaign_id: str,
+    checkpoint_id: str,
+    user_code: str = Depends(get_current_user_code),
+):
+    """Deletes a specific checkpoint slot."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", checkpoint_id):
+        raise HTTPException(status_code=400, detail="Invalid checkpoint ID format.")
+
+    checkpoints_dir = storage.get_campaign_checkpoints_dir(user_code, campaign_id)
+    if not checkpoints_dir:
+        raise HTTPException(status_code=400, detail="Invalid campaign ID format.")
+
+    target_file = checkpoints_dir / f"{checkpoint_id}.json"
+    if not target_file.exists():
+        raise HTTPException(status_code=404, detail="Checkpoint not found.")
+
+    target_file.unlink()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.delete("/{campaign_id}", status_code=status.HTTP_204_NO_CONTENT)

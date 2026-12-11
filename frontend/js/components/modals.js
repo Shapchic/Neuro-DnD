@@ -167,7 +167,7 @@ export function openPromptModal({
 
 export function openCheckpointsModal(
   campaignId,
-  { campaignName = '', canCreate = false, onCreate, onRollback, onListChange } = {}
+  { campaignName = '', canCreate = false, onCreate, onRollback, onDelete, onListChange } = {}
 ) {
   const { overlay, close } = mountDialog(t('checkpointsBtn'));
 
@@ -270,6 +270,7 @@ export function openCheckpointsModal(
       btn.addEventListener('click', () => {
         const cpId = btn.getAttribute('data-cp-delete');
         deleteCampaignCheckpointSlot(campaignId, cpId);
+        if (onDelete) onDelete(cpId);
         if (onListChange) onListChange();
         renderInner();
       });
