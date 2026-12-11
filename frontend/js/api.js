@@ -64,9 +64,12 @@ export const api = {
 
     const url = this.BASE_URL + path;
     const headers = { ...options.headers };
+    const sessionToken = storage.getSessionToken?.();
     const userCode = storage.getUserCode();
 
-    if (userCode) {
+    if (sessionToken) {
+      headers['Authorization'] = `Bearer ${sessionToken}`;
+    } else if (userCode) {
       headers['X-User-Code'] = userCode;
     }
 
@@ -88,7 +91,7 @@ export const api = {
     try {
       const response = await fetch(url, fetchOptions);
 
-      if (response.status === 401 && path !== '/auth/login' && path !== '/auth/register') {
+      if (response.status === 401 && path !== '/auth/login' && path !== '/auth/register' && path !== '/auth/logout') {
         if (onUnauthorizedCb) onUnauthorizedCb();
         throw new Error('Сессия истекла. Войдите в аккаунт заново.');
       }
@@ -117,6 +120,10 @@ export const api = {
 
   login: (email, password) =>
     api.fetchJSON('/auth/login', { method: 'POST', body: { email, password } }),
+
+  logout: () => api.fetchJSON('/auth/logout', { method: 'POST' }),
+
+  logoutAll: () => api.fetchJSON('/auth/logout-all', { method: 'POST' }),
 
   getMe: () => api.fetchJSON('/auth/me'),
 
@@ -203,8 +210,13 @@ export const api = {
       'Content-Type': 'application/json',
       Accept: 'text/event-stream, application/x-ndjson, application/json',
     };
+    const sessionToken = storage.getSessionToken?.();
     const userCode = storage.getUserCode();
-    if (userCode) headers['X-User-Code'] = userCode;
+    if (sessionToken) {
+      headers['Authorization'] = `Bearer ${sessionToken}`;
+    } else if (userCode) {
+      headers['X-User-Code'] = userCode;
+    }
 
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), MASTER_TIMEOUT_MS) : null;

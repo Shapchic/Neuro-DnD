@@ -56,7 +56,7 @@ def generate_image(prompt_text: str, output_filename: str = "scene.png") -> str:
     print("=" * 60)
     print(f"Промпт для изображения: \"{prompt_text}\"")
 
-    template_path = os.path.join(os.path.dirname(__file__), "comfy_workflow_template.json")
+    template_path = os.path.join(os.path.dirname(__file__), "server", "workflows", "qwen_api.json")
     with open(template_path, "r", encoding="utf-8") as f:
         wf = json.load(f)
 
