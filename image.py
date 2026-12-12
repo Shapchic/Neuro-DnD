@@ -186,7 +186,7 @@ def generate_image(
     steps: int = 8,
     cfg: float = 1.0,
     seed: int | None = None,
-    workflow_path: str | Path = "qwen_api.json",
+    workflow_path: str | Path = Path("server") / "workflows" / "qwen_api.json",
     output_dir: str | Path = "data/images",
     filename_prefix: str = "result",
     server_address: str | None = None,
@@ -237,9 +237,14 @@ def generate_image(
     # 1. Загружаем схему workflow
     workflow_file = Path(workflow_path)
     if not workflow_file.is_absolute():
-        script_dir_file = Path(__file__).parent / workflow_path
-        if script_dir_file.exists():
-            workflow_file = script_dir_file
+        script_dir = Path(__file__).parent
+        for candidate in (
+            script_dir / workflow_path,
+            script_dir / "server" / "workflows" / workflow_path,
+        ):
+            if candidate.exists():
+                workflow_file = candidate
+                break
 
     with open(workflow_file, "r", encoding="utf-8") as f:
         base_workflow = json.load(f)

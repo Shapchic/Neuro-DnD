@@ -11,11 +11,21 @@ ROOT_DIR = Path(__file__).parent.parent.parent
 
 # Data directory
 DATA_DIR = ROOT_DIR / "data"
-USERS_DIR = DATA_DIR / "users"
 ROOMS_FILE = DATA_DIR / "rooms.json"
-INDEX_FILE = DATA_DIR / "index.json"
 IMAGES_DIR = DATA_DIR / "images"
 CACHE_DIR = DATA_DIR / "cache"
+
+# SQLite database for users, sessions, characters, campaigns, journal & checkpoints
+# (defaults dynamically to DATA_DIR / DATABASE_NAME)
+def _normalize_db_name(raw_name: str) -> str:
+    cleaned = (raw_name or "").strip() or "neuro_dnd.db"
+    return cleaned if Path(cleaned).suffix else f"{cleaned}.db"
+
+
+DATABASE_NAME = _normalize_db_name(os.getenv("DATABASE_NAME", "neuro_dnd.db"))
+_ENV_DATABASE_PATH = os.getenv("DATABASE_PATH", "").strip()
+DB_FILE = Path(_ENV_DATABASE_PATH) if _ENV_DATABASE_PATH else None
+SESSION_TTL_DAYS = max(1, int(os.getenv("SESSION_TTL_DAYS", "30")))
 
 # Game Logic Prompts
 PROMPTS_DIR = ROOT_DIR / "server" / "game_logic" / "prompts"
@@ -48,7 +58,8 @@ COMFYUI_SERVER_ADDRESS = os.getenv("COMFYUI_SERVER_ADDRESS", "mrskele.tail5c1221
 COMFYUI_API_URL = os.getenv("COMFYUI_API_URL", f"https://{COMFYUI_SERVER_ADDRESS}")
 COMFYUI_TIMEOUT = float(os.getenv("COMFYUI_TIMEOUT", "180.0"))
 QWEN_IMAGE_MODEL = os.getenv("QWEN_IMAGE_MODEL", "qwen_image_2.1_turbo_Q4_K_M.gguf")
-QWEN_WORKFLOW_FILE = ROOT_DIR / "qwen_api.json"
+WORKFLOWS_DIR = ROOT_DIR / "server" / "workflows"
+QWEN_WORKFLOW_FILE = WORKFLOWS_DIR / "qwen_api.json"
 
 # --- Concurrency & GPU Resource Management ---
 MAX_CONCURRENT_TEXT_GENERATIONS = int(os.getenv("MAX_CONCURRENT_TEXT_GENERATIONS", "2"))
@@ -69,7 +80,6 @@ PASSWORD_SALT = os.getenv("PASSWORD_SALT", "a_not_so_secret_salt_for_dev_passwor
 
 # --- Ensure directories exist ---
 DATA_DIR.mkdir(exist_ok=True)
-USERS_DIR.mkdir(exist_ok=True)
 IMAGES_DIR.mkdir(exist_ok=True)
 CACHE_DIR.mkdir(exist_ok=True)
 IMAGE_CACHE_DIR.mkdir(parents=True, exist_ok=True)

@@ -810,8 +810,9 @@ async function handleLogin(form) {
   if (!email || !password) return;
 
   try {
-    const { user_code, profile } = await api.login(email, password);
+    const { user_code, session_token, profile } = await api.login(email, password);
     storage.saveUserCode(user_code);
+    if (session_token) storage.saveSessionToken(session_token);
     state.user = profile;
     state.campaigns = await api.getCampaigns().catch(() => []);
     await syncUserCharacters();
@@ -862,9 +863,10 @@ async function handleRegister(form) {
   }
 
   try {
-    const { user_code, profile } = await api.register(username, email, password);
+    const { user_code, session_token, profile } = await api.register(username, email, password);
     rememberUsername(username);
     storage.saveUserCode(user_code);
+    if (session_token) storage.saveSessionToken(session_token);
     state.user = profile;
     state.campaigns = [];
     await syncUserCharacters();
@@ -884,8 +886,13 @@ async function handleRegister(form) {
   }
 }
 
-function handleLogout() {
+function handleLogout(skipServerRevoke = false) {
   stopLobbyPolling();
+  const skipRevoke = skipServerRevoke === true;
+  if (!skipRevoke && storage.getSessionToken?.()) {
+    api.logout().catch(() => {});
+  }
+  storage.removeSessionToken?.();
   storage.removeUserCode();
   state.user = null;
   state.characters = [];
@@ -1072,7 +1079,7 @@ function bindEvents() {
     }
     render();
   });
-  on('doLogout', 'click', handleLogout);
+  on('doLogout', 'click', () => handleLogout(false));
   on('back', 'click', () => {
     if (state.currentPage === 'lobby' && state.currentRoom?.room_code) {
       if (state.user) {
@@ -2269,15 +2276,18 @@ async function init() {
 
   api.setUnauthorizedHandler(() => {
     if (state.user) {
-      handleLogout();
+      handleLogout(true);
       go('login');
     }
   });
 
-  const userCode = storage.getUserCode();
-  if (userCode) {
+  const hasAuth = Boolean(storage.getSessionToken?.() || storage.getUserCode());
+  if (hasAuth) {
     try {
       state.user = await api.getMe();
+      if (state.user?.user_code) {
+        storage.saveUserCode(state.user.user_code);
+      }
       state.campaigns = await api.getCampaigns();
       await syncUserCharacters();
       const srvSettings = await api.getUserSettings().catch(() => null);
@@ -2292,6 +2302,7 @@ async function init() {
         api.updateUserSettings(state.theme, state.language).catch(() => {});
       }
     } catch {
+      storage.removeSessionToken?.();
       storage.removeUserCode();
       state.user = null;
     }

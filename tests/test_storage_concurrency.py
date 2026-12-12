@@ -29,18 +29,14 @@ from server.api.rooms import create_room, join_room, toggle_room_ready, post_roo
 @pytest.fixture()
 def isolated_storage(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
-    users_dir = data_dir / "users"
     images_dir = data_dir / "images"
     cache_dir = data_dir / "cache"
     data_dir.mkdir(parents=True, exist_ok=True)
-    users_dir.mkdir(parents=True, exist_ok=True)
     images_dir.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     monkeypatch.setattr(config, "DATA_DIR", data_dir)
-    monkeypatch.setattr(config, "USERS_DIR", users_dir)
     monkeypatch.setattr(config, "ROOMS_FILE", data_dir / "rooms.json")
-    monkeypatch.setattr(config, "INDEX_FILE", data_dir / "index.json")
     monkeypatch.setattr(config, "IMAGES_DIR", images_dir)
     monkeypatch.setattr(config, "CACHE_DIR", cache_dir)
     storage.room_store.reset()

@@ -12,9 +12,10 @@ venv/
 .idea/
 
 # Data files
-data/users/
 data/rooms.json
-data/index.json
+data/*.db
+data/*.db-wal
+data/*.db-shm
 data/images/*
 !data/images/.gitkeep
 data/cache/

@@ -2,6 +2,11 @@ export const storage = {
   getUserCode: () => localStorage.getItem('user_code'),
   saveUserCode: (code) => localStorage.setItem('user_code', code),
   removeUserCode: () => localStorage.removeItem('user_code'),
+  getSessionToken: () => localStorage.getItem('session_token'),
+  saveSessionToken: (token) => {
+    if (token) localStorage.setItem('session_token', token);
+  },
+  removeSessionToken: () => localStorage.removeItem('session_token'),
 };
 
 export const state = {

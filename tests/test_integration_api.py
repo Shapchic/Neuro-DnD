@@ -16,20 +16,16 @@ from server.utils.image_cache import ImageCacheManager
 
 @pytest.fixture()
 def isolated_env(tmp_path, monkeypatch):
-    """Isolates all file storage paths (users, rooms, index, images, cache) to a temp directory."""
+    """Isolates all file storage paths (rooms, sqlite db, images, cache) to a temp directory."""
     data_dir = tmp_path / "data"
-    users_dir = data_dir / "users"
     images_dir = data_dir / "images"
     cache_dir = data_dir / "cache"
     data_dir.mkdir(parents=True, exist_ok=True)
-    users_dir.mkdir(parents=True, exist_ok=True)
     images_dir.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     monkeypatch.setattr(config, "DATA_DIR", data_dir)
-    monkeypatch.setattr(config, "USERS_DIR", users_dir)
     monkeypatch.setattr(config, "ROOMS_FILE", data_dir / "rooms.json")
-    monkeypatch.setattr(config, "INDEX_FILE", data_dir / "index.json")
     monkeypatch.setattr(config, "IMAGES_DIR", images_dir)
     monkeypatch.setattr(config, "CACHE_DIR", cache_dir)
     monkeypatch.setattr(config, "IMAGE_CACHE_DIR", images_dir)
@@ -2124,26 +2120,22 @@ def test_ai_sse_hides_fenced_json_without_json_tag(client: TestClient):
 def test_corrupt_characters_json_backed_up_and_not_overwritten(client: TestClient):
     from server.core import storage
 
-    user_code, _ = _register_user(client, "SafeHero", "safe@lordran.org")
-    chars_file = storage.get_user_characters_file(user_code)
-    chars_file.parent.mkdir(parents=True, exist_ok=True)
-    chars_file.write_text("{corrupted_json!!!", encoding="utf-8")
+    corrupt_file = config.DATA_DIR / "corrupt_sample.json"
+    corrupt_file.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_file.write_text("{corrupted_json!!!", encoding="utf-8")
 
-    r_list = client.get("/api/characters", headers={"X-User-Code": user_code})
-    assert r_list.status_code == 500
-    r_create = client.post(
-        "/api/characters",
-        headers={"X-User-Code": user_code},
-        json={"name": "NewHero", "race": "human", "classId": "knight"},
-    )
-    assert r_create.status_code == 500
-    assert chars_file.read_text(encoding="utf-8") == "{corrupted_json!!!"
-    backups = list(chars_file.parent.glob("characters.json.corrupt.*"))
+    with pytest.raises(storage.CorruptDataError):
+        storage.read_json_strict(corrupt_file)
+    with pytest.raises(storage.CorruptDataError):
+        storage.update_json(corrupt_file, lambda d: d, default_factory=list, raise_on_corrupt=True)
+
+    assert corrupt_file.read_text(encoding="utf-8") == "{corrupted_json!!!"
+    backups = list(corrupt_file.parent.glob("corrupt_sample.json.corrupt.*"))
     assert len(backups) >= 1
 
 
 def test_checkpoint_files_rotated_at_12_on_disk(client: TestClient):
-    from server.core import storage
+    from server.db import database
 
     user_code, _ = _register_user(client, "BonfireKeeper", "bonfire@lordran.org")
     camp = client.post(
@@ -2161,28 +2153,32 @@ def test_checkpoint_files_rotated_at_12_on_disk(client: TestClient):
         )
         assert r_cp.status_code == 200
 
-    cp_dir = storage.get_campaign_checkpoints_dir(user_code, camp_id)
-    files = sorted(p.name for p in cp_dir.glob("*.json"))
-    assert len(files) == 12
-    assert "cp_slot_14.json" in files
-    assert "cp_slot_00.json" not in files
-    assert not (cp_dir / "cp_slot_00.lock").exists()
+    with database.read_connection() as conn:
+        rows = conn.execute(
+            "SELECT id FROM checkpoints WHERE campaign_id = ?",
+            (camp_id,),
+        ).fetchall()
+    stored_ids = {str(r["id"]) for r in rows}
+    assert len(stored_ids) == 12
+    assert "cp_slot_14" in stored_ids
+    assert "cp_slot_00" not in stored_ids
 
 
 @pytest.mark.asyncio
 async def test_clean_data_initialization_without_preexisting_index_or_rooms(isolated_env):
     from server.core import storage
+    from server.db import init_db_async
 
-    if config.INDEX_FILE.exists():
-        config.INDEX_FILE.unlink()
     if config.ROOMS_FILE.exists():
         config.ROOMS_FILE.unlink()
 
     await storage.ensure_data_files_async()
-    assert config.INDEX_FILE.exists()
+    db_path = await init_db_async()
     assert config.ROOMS_FILE.exists()
-    assert json.loads(config.INDEX_FILE.read_text(encoding="utf-8")) == {"users": {}, "campaigns": {}}
+    assert db_path.exists()
     assert json.loads(config.ROOMS_FILE.read_text(encoding="utf-8")) == []
+    assert not (config.DATA_DIR / "index.json").exists()
+    assert not (config.DATA_DIR / "users").exists()
 
 
 def test_create_room_blocks_idor_campaign_access(client: TestClient):
@@ -2404,7 +2400,7 @@ def test_parse_ai_response_with_indented_json_and_sse(client: TestClient):
 
 
 def test_checkpoint_restore_handles_legacy_invalid_journal_and_clears_cp_auto(client: TestClient):
-    from server.core import storage
+    from server.db import database
 
     host_code, _ = _register_user(client, "LegacyKeeper", "legacycp@lordran.org")
     camp = client.post(
@@ -2428,18 +2424,19 @@ def test_checkpoint_restore_handles_legacy_invalid_journal_and_clears_cp_auto(cl
     )
     assert r_auto.status_code == 200
 
-    # Inject invalid/legacy entries into cp_legacy.json on disk
-    cp_dir = storage.get_campaign_checkpoints_dir(host_code, camp_id)
-    cp_file = cp_dir / "cp_legacy.json"
-    cp_data = json.loads(cp_file.read_text(encoding="utf-8"))
-    cp_data["journal"] = {
+    # Inject invalid/legacy entries into cp_legacy row in SQLite
+    malformed_journal = json.dumps({
         "entries": [
             {"role": "unknown_role", "content": "Drop me"},
             {"role": "user", "content": "   "},
             {"role": "assistant", "content": "Valid recovered step", "timestamp": "not-a-timestamp"},
         ]
-    }
-    cp_file.write_text(json.dumps(cp_data), encoding="utf-8")
+    })
+    with database.write_transaction() as conn:
+        conn.execute(
+            "UPDATE checkpoints SET journal_json = ? WHERE campaign_id = ? AND id = ?",
+            (malformed_journal, camp_id, "cp_legacy"),
+        )
 
     # Restore must normalize safely (200 OK instead of 500) AND clean up stale cp_auto
     r_restore = client.post(
@@ -2452,7 +2449,12 @@ def test_checkpoint_restore_handles_legacy_invalid_journal_and_clears_cp_auto(cl
     assert entries[0]["role"] == "assistant"
     assert entries[0]["content"] == "Valid recovered step"
 
-    assert not (cp_dir / "cp_auto.json").exists()
+    with database.read_connection() as conn:
+        auto_row = conn.execute(
+            "SELECT 1 FROM checkpoints WHERE campaign_id = ? AND id = 'cp_auto'",
+            (camp_id,),
+        ).fetchone()
+    assert auto_row is None
     cp_ids = [c["id"] for c in client.get(f"/api/campaigns/{camp_id}/checkpoints", headers={"X-User-Code": host_code}).json()]
     assert "cp_auto" not in cp_ids
 
