@@ -2867,6 +2867,45 @@ def test_parse_ai_response_recovers_hp_from_strings_prose_and_harm_events():
     p12 = parse_ai_response(fall_injury)
     assert p12.meta["hp_delta"] <= -6
 
+    # Case 13: Player burns bandit — bogus LLM hp_delta=-3 for enemy damage must be stripped
+    bandit_fireball = (
+        "### Часть 1: Сцена\nТы направляешь свою энергию на иллюзию огненного шара и она начинает "
+        "медленно сжиматься, становясь всё более плотной. Затем иллюзия внезапно разрывается, "
+        "выпуская факельное пламя в сторону бандита. Тот быстро вскакивает и пытается увернуться, "
+        "но часть огня всё же задевает его одежду. Он громко кричит от боли и злости.\n\n"
+        "### Часть 2: Действия\n1. Связать бандита.\n"
+        '```json\n{"location": "Наблюдательная башня", "hp_delta": -3}\n```'
+    )
+    p13 = parse_ai_response(bandit_fireball)
+    assert "hp_delta" not in p13.meta
+
+    # Case 14: Player's own weapon/spell harming enemy without JSON hp_delta must NOT hurt player
+    for enemy_hit_only in (
+        "### Часть 1: Сцена\nТвоё пламя обжигает бандита и он кричит от боли.\n\n"
+        "### Часть 2: Действия\n1. Добить.\n```json\n{\"location\": \"Башня\"}\n```",
+        "### Часть 1: Сцена\nТвой меч ранит разбойника в плечо.\n\n"
+        "### Часть 2: Действия\n1. Добить.\n```json\n{\"location\": \"Башня\"}\n```",
+    ):
+        p_enemy = parse_ai_response(enemy_hit_only)
+        assert "hp_delta" not in p_enemy.meta
+
+    # Case 15: Bandit hitting player DOES apply damage; mutual hit preserves LLM hp_delta
+    bandit_hits_player = (
+        "### Часть 1: Сцена\nБандит ударил тебя мечом в плечо.\n\n"
+        "### Часть 2: Действия\n1. Отступить.\n"
+        '```json\n{"location": "Башня"}\n```'
+    )
+    p15 = parse_ai_response(bandit_hits_player)
+    assert p15.meta["hp_delta"] < 0
+
+    mutual_hit = (
+        "### Часть 1: Сцена\nТвой огонь обжигает бандита, но он успевает ударить тебя кинжалом.\n\n"
+        "### Часть 2: Действия\n1. Отступить.\n"
+        '```json\n{"location": "Башня", "hp_delta": -3}\n```'
+    )
+    p16 = parse_ai_response(mutual_hit)
+    assert p16.meta["hp_delta"] == -3
+
 
 def test_coop_journal_preserves_sender_for_host_and_guest(client: TestClient):
     host_code, _ = _register_user(client, "TrueAdam", "adam@lordran.org")

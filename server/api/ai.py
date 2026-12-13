@@ -229,7 +229,7 @@ _NEGATED_HARM_RE = re.compile(
 )
 _INFLICTED_HARM_RE = re.compile(
     r"(?:(?:враг\w*|противник\w*|страж\w*|капитан\w*|рыцар\w*|гоблин\w*|орк\w*|тролл\w*|волк\w*|"
-    r"монстр\w*|разбойник\w*|скелет\w*|утопленник\w*|босс\w*|существ\w*|твар\w*|звер\w*|он|она|"
+    r"монстр\w*|разбойник\w*|бандит\w*|скелет\w*|утопленник\w*|босс\w*|существ\w*|твар\w*|звер\w*|он|она|"
     r"клинок|меч\w*|топор\w*|стрел\w*|копь[ёе]|кинжал\w*|когот\w*|когт\w*|лап\w*|кулак\w*|кулач\w*|"
     r"дубин\w*|молот\w*|палиц\w*|пламя|огонь|ловушк\w*|шип\w*|удар\w*|ожог\w*)[^.\n]{0,65}"
     r"(?:наносит\s+(?:тебе|герою)|нан[ёе]с\s+(?:тебе|герою)|"
@@ -305,13 +305,87 @@ def _strip_prose_hp_and_json_headers(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
+_ENEMY_ENTITY_PAT = (
+    r"(?:его|е[ёе]|их|враг\w*|противник\w*|бандит\w*|разбойник\w*|гоблин\w*|орк\w*|тролл\w*|"
+    r"волк\w*|монстр\w*|скелет\w*|утопленник\w*|страж\w*|рыцар\w*|босс\w*|существ\w*|твар\w*|звер\w*)"
+)
+_ENEMY_HARMED_RE = re.compile(
+    r"(?:(?:ранит|ранил\w*|поранил\w*|пронзает|пронзил\w*|ударяет|ударил\w*|рубит|рубанул\w*|"
+    r"обжигает|обж[ёе]г|обожгл\w*|поражает|поразил\w*|задевает|задел\w*|рассекает|расс[ёе]к\w*|"
+    r"бь[ёе]т|попадает\s+в|врезается\s+в|врезался\s+в)\s+(?:в\s+|по\s+)?"
+    + _ENEMY_ENTITY_PAT
+    + r"|"
+    r"(?:он|она|они|тот|та|враг\w*|противник\w*|бандит\w*|разбойник\w*|гоблин\w*|орк\w*|тролл\w*|"
+    r"монстр\w*|страж\w*|рыцар\w*|босс\w*|существ\w*|твар\w*)[^.\n]{0,45}"
+    r"(?:кричит\s+от\s+боли|вскрикивает\s+от\s+боли|стонет\s+от\s+боли|вопит\s+от\s+боли|"
+    r"получает\s+(?:урон|ожог|ранен\w*|удар)|получил\w*\s+(?:урон|ожог|ранен\w*|удар)|"
+    r"ранен\w*|обожж[ёе]н\w*|корчится\s+от\s+боли|рушится\s+наземь|падает\s+замертво)|"
+    r"(?:strikes?|hits?|slashes?|stabs?|burns?|wounds?|injures?|blasts?)\s+"
+    r"(?:the\s+)?(?:bandit|enemy|foe|goblin|orc|troll|monster|guard|knight|boss|creature|him|her|them)\b|"
+    r"(?:he|she|they|the\s+(?:bandit|enemy|foe|goblin|orc|troll|monster))\s+"
+    r"(?:screams?|cries?\s+out|groans?)\s+in\s+pain)",
+    re.IGNORECASE,
+)
+_EXPLICIT_PLAYER_HARM_RE = re.compile(
+    r"(?:(?:наносит|нан[ёе]с|нанести|бь[ёе]т|ударяет|ударил\w*|ударить|ранит|ранил\w*|ранить|"
+    r"поранил\w*|поранить|обжигает|обж[ёе]г|обжечь|поражает|поразить|задевает|задел\w*|задеть|"
+    r"рассекает|расс[ёе]к\w*|рассечь|сбивает|сбил\w*|сбить|отбрасывает|отбросить|швыряет|швырнуть|"
+    r"пронзает|пронзил\w*|пронзить|кусает|укусил\w*|укусить)[^.\n]{0,25}"
+    r"(?:теб[яе]|тво[йяёеию]\w*\s+(?:рук\w*|ног\w*|плеч\w*|груд\w*|бок\w*|тел\w*|голов\w*|спин\w*|лиц\w*|здоровь\w*))|"
+    r"теб[яе]\s+(?:ранил\w*|ударил\w*|обожгл\w*|отравил\w*|задел\w*|сбил\w*)|"
+    r"ты\s+(?:ранен\w*|обожж[ёе]н\w*|отравлен\w*|травмирован\w*|получаешь|получил\w*|теряешь|потерял\w*|чувствуешь\s+боль|вскрикиваешь\s+от\s+боли|падаешь|упал\w*|рухнул\w*)|"
+    r"(?:тво[йяёеию]\w*\s+(?:рук\w*|ног\w*|плеч\w*|груд\w*|бок\w*|тел\w*|голов\w*|спин\w*|лиц\w*|здоровь\w*|ребр\w*|р[ёе]бр\w*)\s+"
+    r"(?:получает|получил\w*|поврежден\w*|сломан\w*|рассечен\w*|пронзен\w*|обожжен\w*|горит|кровоточит|болит))|"
+    r"(?:ущерб\w*|вред\w*|урон\w*)[^.\n]{0,25}(?:для\s+)?твое(?:го|му)\s+здоровь\w*|"
+    r"you\s+(?:take|suffer|feel\s+pain|are\s+wounded|get\s+hit|get\s+burned|bleed)|"
+    r"(?:strikes?|hits?|slashes?|stabs?|bites?|burns?|wounds?|injures?)\s+you\b)",
+    re.IGNORECASE,
+)
+
+
+def _sentence_harms_player(sentence: str) -> bool:
+    """Returns True if a narrative sentence describes harm inflicted on the player hero (not on an enemy)."""
+    if _NEGATED_HARM_RE.search(sentence):
+        return False
+    if _EXPLICIT_PLAYER_HARM_RE.search(sentence):
+        return True
+    if _ENEMY_HARMED_RE.search(sentence):
+        return False
+    return bool(_INFLICTED_HARM_RE.search(sentence))
+
+
 def _recover_hp_from_prose(text_content: str, meta_data: Optional[Dict[str, Any]]) -> tuple[str, Optional[Dict[str, Any]]]:
-    """Extracts leaked prose HP indicators or missed enemy-hit / poison / healing into meta."""
+    """Extracts leaked prose HP indicators or missed enemy-hit / poison / healing into meta,
+    and strips spurious negative hp_delta when the narrative clearly describes damage only to an enemy."""
+    cleaned = _strip_prose_hp_and_json_headers(text_content)
+    part1 = _extract_part1_for_harm_check(cleaned)
+    sentences = [s.strip() for s in re.split(r"[.!?\n]+", part1) if s.strip()]
+
     if isinstance(meta_data, dict):
         has_explicit_hp = "hp" in meta_data and meta_data.get("hp") is not None
-        has_nonzero_delta = isinstance(meta_data.get("hp_delta"), int) and meta_data.get("hp_delta") != 0
+        raw_delta = meta_data.get("hp_delta")
+        has_nonzero_delta = isinstance(raw_delta, int) and raw_delta != 0
         if has_explicit_hp or has_nonzero_delta:
-            return _strip_prose_hp_and_json_headers(text_content), meta_data
+            # Guard against LLM accidentally putting enemy damage into player's hp_delta
+            if (
+                not has_explicit_hp
+                and isinstance(raw_delta, int)
+                and raw_delta < 0
+                and not _PROSE_HP_DELTA_RE.search(text_content)
+                and not _PROSE_HP_FRACTION_RE.search(text_content)
+                and not _PROSE_HP_SENTENCE_RE.search(text_content)
+            ):
+                enemy_harmed = any(_ENEMY_HARMED_RE.search(s) for s in sentences)
+                player_harmed = any(_sentence_harms_player(s) for s in sentences)
+                if enemy_harmed and not player_harmed:
+                    logger.info(
+                        "Stripped spurious negative hp_delta=%s because narrative only describes enemy damage",
+                        raw_delta,
+                    )
+                    sanitized = dict(meta_data)
+                    sanitized.pop("hp_delta", None)
+                    return cleaned, sanitized
+            return cleaned, meta_data
 
     def _set_meta(key: str, value: Any) -> Dict[str, Any]:
         target = dict(meta_data) if isinstance(meta_data, dict) else {}
@@ -320,21 +394,16 @@ def _recover_hp_from_prose(text_content: str, meta_data: Optional[Dict[str, Any]
 
     delta_match = _PROSE_HP_DELTA_RE.search(text_content)
     if delta_match:
-        return _strip_prose_hp_and_json_headers(text_content), _set_meta("hp_delta", int(delta_match.group(1)))
+        return cleaned, _set_meta("hp_delta", int(delta_match.group(1)))
 
     frac_match = _PROSE_HP_FRACTION_RE.search(text_content) or _PROSE_HP_SENTENCE_RE.search(text_content)
     if frac_match:
-        return _strip_prose_hp_and_json_headers(text_content), _set_meta("hp", int(frac_match.group(1)))
+        return cleaned, _set_meta("hp", int(frac_match.group(1)))
 
-    cleaned = _strip_prose_hp_and_json_headers(text_content)
-    part1 = _extract_part1_for_harm_check(cleaned)
     harm_delta = 0
     heal_delta = 0
-    for sentence in re.split(r"[.!?\n]+", part1):
-        s = sentence.strip()
-        if not s:
-            continue
-        if not _NEGATED_HARM_RE.search(s) and _INFLICTED_HARM_RE.search(s):
+    for s in sentences:
+        if _sentence_harms_player(s):
             harm_delta = min(harm_delta, -6 if _SEVERE_HARM_RE.search(s) else -4)
         if heal_delta == 0 and not _NEGATED_HEAL_RE.search(s) and _APPLIED_HEALING_RE.search(s):
             heal_delta = 6
