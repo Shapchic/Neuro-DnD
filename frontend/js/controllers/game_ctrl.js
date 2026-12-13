@@ -32,6 +32,12 @@ import {
 } from '../image_display.js';
 import { showToast } from '../components/toast.js';
 import { openSettingsModal, openCheckpointsModal, openDeathOverlay } from '../components/modals.js';
+import {
+  showLocationBanner,
+  showBonfireLitBanner,
+  enqueueLootPopup,
+  playGrimoireOpenTransition,
+} from '../components/souls_fx.js';
 import { sound } from '../audio.js';
 import { computeMaxHp } from '../characters.js';
 import {
@@ -41,6 +47,8 @@ import {
 } from '../coop_sync.js';
 import { persistCharacters } from './characters_ctrl.js';
 import { qs, on } from './dom.js';
+
+let lastAnnouncedGameEntryKey = '';
 
 export function bindGameScreenEvents({ go, render }) {
   const bindInlineSceneImages = () => {
@@ -90,10 +98,39 @@ export function bindGameScreenEvents({ go, render }) {
     if (activeHero && state.heroCurrentHp !== null) {
       const maxHp = computeMaxHp(activeHero.classId, activeHero.stats);
       const clamped = Math.max(0, Math.min(maxHp, state.heroCurrentHp));
+      const nextPct = `${Math.round((clamped / maxHp) * 100)}%`;
       const txt = qs('#heroHpText');
       const bar = qs('#heroHpBar');
+      const trail = qs('#heroHpTrail');
+      const panel = qs('#heroCardPanel');
       if (txt) txt.textContent = `${clamped} / ${maxHp} HP`;
-      if (bar) bar.style.width = `${Math.round((clamped / maxHp) * 100)}%`;
+      if (bar) {
+        const prevHp = bar.dataset.prevHp !== undefined ? Number(bar.dataset.prevHp) : clamped;
+        bar.dataset.prevHp = String(clamped);
+        bar.style.width = nextPct;
+        if (trail) {
+          if (clamped > prevHp) {
+            trail.style.transition = 'width 0.25s ease-out';
+            trail.style.width = nextPct;
+            setTimeout(() => {
+              trail.style.transition = '';
+            }, 300);
+          } else {
+            trail.style.transition = '';
+            trail.style.width = nextPct;
+          }
+        }
+        if (panel && clamped < prevHp) {
+          panel.classList.remove('hp-hit-shake', 'hp-heal-glow');
+          void panel.offsetWidth;
+          panel.classList.add('hp-hit-shake');
+          setTimeout(() => panel.classList.remove('hp-hit-shake'), 480);
+        } else if (panel && clamped > prevHp) {
+          panel.classList.remove('hp-hit-shake', 'hp-heal-glow');
+          panel.classList.add('hp-heal-glow');
+          setTimeout(() => panel.classList.remove('hp-heal-glow'), 650);
+        }
+      }
     }
     const invHost = qs('#heroInventoryList');
     if (invHost) invHost.innerHTML = renderHeroInventoryMarkup(activeHero);
@@ -219,8 +256,7 @@ export function bindGameScreenEvents({ go, render }) {
           api.saveServerCheckpoint(campId, buildCheckpointPayload(cp)).catch(() => {});
         }
         saveActiveSession();
-        sound.playConfirm();
-        showToast('Чекпоинт сохранён.', 'success');
+        showBonfireLitBanner(label || state.currentLocationName || '');
         updateGamePanels();
       },
       onRollback: async (cpId) => {
@@ -331,8 +367,33 @@ export function bindGameScreenEvents({ go, render }) {
         addLocation: (locName) => {
           recordVisitedLocation(locName);
           updateGamePanels();
+          showLocationBanner(locName);
+        },
+        showLocation: (locName) => showLocationBanner(locName),
+        bonfireLit: (subtitle = '') => showBonfireLitBanner(subtitle),
+        showLoot: (name, kind = 'item', iconSrc = null) => enqueueLootPopup({ name, kind, iconSrc }),
+        showGrimoire: (title = state.currentCampaign?.name || 'Хроники Пепла') =>
+          playGrimoireOpenTransition({ title }),
+        damageHero: (amount = 5) => {
+          const hero = getActiveHero();
+          const maxHp = hero ? computeMaxHp(hero.classId, hero.stats) : 20;
+          const cur = state.heroCurrentHp !== null ? state.heroCurrentHp : maxHp;
+          state.heroCurrentHp = Math.max(0, cur - Math.abs(Number(amount) || 4));
+          if (state.heroCurrentHp === 0 && cur > 0) state.justDied = true;
+          updateGamePanels();
         },
       };
+    }
+
+    const entryLoc = state.currentLocationName || state.currentSceneCaption || state.currentCampaign?.name || '';
+    const entryKey = `${state.currentCampaign?.id || 'local'}::${entryLoc}`;
+    if (entryLoc && lastAnnouncedGameEntryKey !== entryKey) {
+      lastAnnouncedGameEntryKey = entryKey;
+      setTimeout(() => {
+        if (state.currentPage === 'game') {
+          showLocationBanner(entryLoc, { playSound: false });
+        }
+      }, 650);
     }
   }
 
@@ -359,8 +420,7 @@ export function bindGameScreenEvents({ go, render }) {
     if (state.user && state.currentCampaign?.id) {
       api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(cp)).catch(() => {});
     }
-    sound.playChime();
-    showToast('Ручной чекпоинт сохранён.', 'success');
+    showBonfireLitBanner(state.currentLocationName || state.currentSceneCaption || '');
     updateGamePanels();
   });
 

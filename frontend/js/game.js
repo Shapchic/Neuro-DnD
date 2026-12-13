@@ -16,6 +16,7 @@ import {
   shouldAutoGenerateSceneLocation,
   triggerTurnSceneVisuals,
 } from './scene_visuals.js';
+import { showLocationBanner, enqueueLootPopup } from './components/souls_fx.js';
 
 export { getActiveHero } from './state.js';
 export { generateCurrentSceneIllustration, shouldAutoGenerateSceneLocation } from './scene_visuals.js';
@@ -217,6 +218,7 @@ function applyMasterMeta(meta, activeHero, time) {
         activeHero.customAbilityLabel = name;
       }
       state.journalEntries.unshift({ title: `Получен предмет: ${name}`, time });
+      enqueueLootPopup({ name, kind: 'item', iconSrc: itemImg });
       heroChanged = true;
     });
 
@@ -254,6 +256,7 @@ function applyMasterMeta(meta, activeHero, time) {
         activeHero.customAbilityLabel = normAb.name;
       }
       state.journalEntries.unshift({ title: `Получена способность: ${normAb.name}`, time });
+      enqueueLootPopup({ name: normAb.name, kind: 'ability', iconSrc: normAb.image });
       heroChanged = true;
     });
 
@@ -310,8 +313,13 @@ function applyMasterMeta(meta, activeHero, time) {
 
   // 6. Локация и иллюстрация сцены
   if (typeof meta.location === 'string' && meta.location.trim()) {
-    state.currentSceneCaption = meta.location.trim();
-    recordVisitedLocation(meta.location.trim(), time);
+    const nextLoc = meta.location.trim();
+    const prevLoc = String(state.currentLocationName || state.currentSceneCaption || '').trim();
+    state.currentSceneCaption = nextLoc;
+    recordVisitedLocation(nextLoc, time);
+    if (nextLoc.toLowerCase() !== prevLoc.toLowerCase()) {
+      showLocationBanner(nextLoc);
+    }
   }
   const nextImg = meta.location_image || meta.enemy_image || meta.image;
   if (typeof nextImg === 'string' && nextImg.trim()) {

@@ -10,6 +10,7 @@ import { renderPublicRoomsMarkup, renderLobbyPlayersMarkup } from './pages.js';
 import { syncGameMessagesFromRoom, recordVisitedLocation } from './game.js';
 import { pushSceneImage } from './image_display.js';
 import { showToast } from './components/toast.js';
+import { playGrimoireOpenTransition } from './components/souls_fx.js';
 import { sound } from './audio.js';
 import { computeMaxHp, getClassName } from './characters.js';
 import { qs } from './controllers/dom.js';
@@ -325,9 +326,12 @@ export async function pollLobbyRoom(notifyManual = false) {
         if (state.user) {
           api.syncRoomState(fresh.room_code, getActiveHeroRoomMeta() || {}).catch(() => {});
         }
-        sound.playChime();
         showToast('Хост начал поход!', 'success', 2600);
-        navigateTo('game');
+        playGrimoireOpenTransition({
+          title: fresh.name || state.currentCampaign?.name || 'Neuro D&D',
+          subtitle: state.currentCampaign?.tone ? t(state.currentCampaign.tone) : '',
+          onMidpoint: () => navigateTo('game'),
+        });
         return;
       }
 

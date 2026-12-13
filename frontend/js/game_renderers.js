@@ -223,7 +223,7 @@ export function renderDiceResultMarkup() {
     </div>`;
 }
 
-// Карта локаций / граф пройденного пути
+// Карта локаций в стиле бумажной карты-раскладушки (пунктиры + таблички-указатели)
 export function renderLocationMapMarkup() {
   const nodes = Array.isArray(state.visitedLocations) ? state.visitedLocations : [];
   const activeName = state.currentLocationName || state.currentSceneCaption || state.currentCampaign?.name || '';
@@ -237,34 +237,39 @@ export function renderLocationMapMarkup() {
   if (list.length === 0) return '';
 
   return `
-    <div class="grimoire-card p-4 space-y-3">
-      <div class="flex items-center justify-between border-b border-[#c88b3a]/20 pb-2">
-        <h3 class="font-display text-xs uppercase tracking-[0.2em] text-[#c88b3a]">${t('journeyMapTitle')}</h3>
-        <span class="text-[10px] font-mono text-[#8b8579]">${list.length}</span>
+    <div class="grimoire-card ds-map-card p-4 space-y-3">
+      <div class="flex items-center justify-between border-b border-[#c88b3a]/25 pb-2">
+        <div class="flex items-center gap-2">
+          <svg class="w-3.5 h-3.5 text-[#c88b3a]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>
+          <h3 class="font-display text-xs uppercase tracking-[0.2em] text-[#c88b3a]">${t('journeyMapTitle')}</h3>
+        </div>
+        <span class="text-[10px] font-mono text-[#9c9484]">${list.length}</span>
       </div>
-      <div class="relative pl-5 space-y-3 max-h-48 overflow-y-auto pr-1">
-        <div class="absolute left-[7px] top-2 bottom-2 w-px border-l border-dashed border-[#c88b3a]/40 pointer-events-none"></div>
+      <div class="relative pl-6 space-y-2.5 max-h-56 overflow-y-auto pr-1">
+        <div class="ds-map-trail" aria-hidden="true"></div>
         ${list
           .map((loc, idx) => {
             const isCurrent = activeName
               ? loc.name.toLowerCase() === activeName.toLowerCase()
               : idx === list.length - 1;
             return `
-              <div class="relative flex items-start justify-between gap-2">
-                <span class="absolute -left-[18px] top-1.5 w-2.5 h-2.5 rotate-45 border ${
+              <div class="relative">
+                <span class="absolute -left-[20px] top-1/2 -translate-y-1/2 w-3 h-3 rotate-45 border ${
                   isCurrent
-                    ? 'bg-[#c88b3a] border-[#ffcf7a] shadow-[0_0_10px_rgba(255,207,122,0.85)] animate-pulse'
-                    : 'bg-[#12151a] border-[#c88b3a]/50'
+                    ? 'bg-[#c88b3a] border-[#ffcf7a] shadow-[0_0_12px_rgba(255,207,122,0.9)] animate-pulse'
+                    : 'bg-[#12151a] border-[#d6ccb8]/55'
                 }"></span>
-                <div class="min-w-0">
-                  <div class="text-xs ${isCurrent ? 'font-display text-[#f3ead8]' : 'text-[#a9a091]'} truncate">${escapeHtml(loc.name)}</div>
-                  <div class="text-[10px] text-[#756f66]">${escapeHtml(loc.time || '')}${loc.visits > 1 ? ` &bull; &times;${loc.visits}` : ''}</div>
+                <div class="ds-map-signpost ${isCurrent ? 'ds-map-signpost--current' : ''} flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-xs ${isCurrent ? 'font-display text-[#f6eedc]' : 'font-lore text-sm text-[#cfc6b4]'} truncate">${escapeHtml(loc.name)}</div>
+                    <div class="text-[10px] text-[#7f776c]">${escapeHtml(loc.time || '')}${loc.visits > 1 ? ` &bull; &times;${loc.visits}` : ''}</div>
+                  </div>
+                  ${
+                    isCurrent
+                      ? `<span class="text-[9px] font-display uppercase tracking-widest px-1.5 py-0.5 border border-[#c88b3a]/65 bg-[#c88b3a]/15 text-[#ffcf7a] shrink-0">${t('hereBadge')}</span>`
+                      : ''
+                  }
                 </div>
-                ${
-                  isCurrent
-                    ? `<span class="text-[9px] font-display uppercase tracking-widest px-1.5 py-0.5 border border-[#c88b3a]/60 text-[#ffcf7a] shrink-0">${t('hereBadge')}</span>`
-                    : ''
-                }
               </div>`;
           })
           .join('')}

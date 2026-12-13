@@ -42,7 +42,7 @@ export function gamePage() {
 
   const heroCard = activeHero
     ? `
-      <div class="grimoire-card p-4 space-y-4">
+      <div id="heroCardPanel" class="grimoire-card p-4 space-y-4 transition-shadow">
         <div class="flex items-center gap-3 min-w-0">
           ${
             activeHero.avatarUrl
@@ -60,8 +60,9 @@ export function gamePage() {
             <span class="uppercase tracking-widest text-[10px] text-[#b4ab9c]">${t('healthLabel')}</span>
             <span id="heroHpText" class="font-mono text-xs text-[#f3ead8]">${curHp} / ${maxHp} HP</span>
           </div>
-          <div class="h-2 bg-white/10 border border-[#c88b3a]/20 overflow-hidden">
-            <div id="heroHpBar" class="h-full bg-gradient-to-r from-[#7a2828] via-[#a3382c] to-[#c88b3a] transition-all duration-300" style="width:${hpPct}%"></div>
+          <div class="ds-hp-track">
+            <div id="heroHpTrail" class="ds-hp-trail" style="width:${hpPct}%"></div>
+            <div id="heroHpBar" data-prev-hp="${curHp}" class="ds-hp-fill" style="width:${hpPct}%"></div>
           </div>
         </div>
 

@@ -14,6 +14,7 @@ import { t } from '../i18n.js';
 import { syncGameMessagesFromRoom, recordVisitedLocation } from '../game.js';
 import { showToast } from '../components/toast.js';
 import { openConfirmModal, openCheckpointsModal } from '../components/modals.js';
+import { playGrimoireOpenTransition } from '../components/souls_fx.js';
 import { sound } from '../audio.js';
 import { computeMaxHp } from '../characters.js';
 import {
@@ -425,8 +426,13 @@ export function bindCampaignAndLobbyEvents({ go, render }) {
       if (startCp && state.user && state.currentCampaign?.id && isHost) {
         api.saveServerCheckpoint(state.currentCampaign.id, buildCheckpointPayload(startCp)).catch(() => {});
       }
-      sound.playChime();
-      go('game');
+      const bookTitle = state.currentRoom?.name || state.currentCampaign?.name || 'Neuro D&D';
+      const bookSub = state.currentCampaign?.tone ? t(state.currentCampaign.tone) : '';
+      await playGrimoireOpenTransition({
+        title: bookTitle,
+        subtitle: bookSub,
+        onMidpoint: () => go('game'),
+      });
     } catch (error) {
       showToast(`${t('error')}: ${error.message}`, 'error');
     } finally {
