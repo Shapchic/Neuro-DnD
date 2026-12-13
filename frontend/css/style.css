@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --primary: #c88b3a;
   --secondary: #7a2828;
   --background: #0b0d10;
@@ -19,6 +20,96 @@
 
 html {
   scroll-behavior: smooth;
+}
+
+/* Стилизованный тёмный скроллбар в духе кованого гримуара (подстраивается под все 4 темы костра) */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(8, 10, 13, 0.78);
+  border-left: 1px solid var(--border-subtle);
+}
+
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--primary) 52%, #1d1a16) 0%,
+    color-mix(in srgb, var(--primary) 34%, #141210) 50%,
+    color-mix(in srgb, var(--primary) 52%, #1d1a16) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--primary) 42%, transparent);
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--primary) 82%, #2a2218) 0%,
+    color-mix(in srgb, var(--primary) 62%, #1b1610) 50%,
+    color-mix(in srgb, var(--primary) 82%, #2a2218) 100%
+  );
+  border-color: var(--primary);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background: var(--primary);
+}
+
+::-webkit-scrollbar-corner {
+  background: var(--background);
+}
+
+/* Внутренние игровые панели хроники, чата и журнала — ещё тоньше и аккуратнее */
+#sceneBox,
+#chatBox,
+#journalBox,
+#lobbyChatBox,
+#heroInventoryList {
+  scrollbar-gutter: stable;
+}
+
+#sceneBox::-webkit-scrollbar,
+#chatBox::-webkit-scrollbar,
+#journalBox::-webkit-scrollbar,
+#lobbyChatBox::-webkit-scrollbar,
+#heroInventoryList::-webkit-scrollbar,
+.overflow-y-auto::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+#sceneBox::-webkit-scrollbar-track,
+#chatBox::-webkit-scrollbar-track,
+#journalBox::-webkit-scrollbar-track,
+#lobbyChatBox::-webkit-scrollbar-track,
+#heroInventoryList::-webkit-scrollbar-track,
+.overflow-y-auto::-webkit-scrollbar-track {
+  background: rgba(9, 11, 14, 0.55);
+  border-left: 1px solid color-mix(in srgb, var(--primary) 16%, transparent);
+  border-radius: 2px;
+}
+
+/* Фолбэк для Firefox (не перебивает ::-webkit-scrollbar в Chromium) */
+@supports not selector(::-webkit-scrollbar) {
+  html,
+  #sceneBox,
+  #chatBox,
+  #journalBox,
+  #lobbyChatBox,
+  #heroInventoryList,
+  .overflow-y-auto {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--primary) 55%, #1d1a16) rgba(9, 11, 14, 0.65);
+  }
 }
 
 body {
@@ -919,6 +1010,13 @@ body {
     width: 3.5rem;
     height: 3.5rem;
     font-size: 1.25rem;
+  }
+}
+
+/* На экранах < lg в игре под шапкой висит sticky-полоса вкладок (Сцена / Герой / Чат) */
+@media (max-width: 1023px) {
+  body[data-page="game"] #toast-root {
+    top: 7.25rem;
   }
 }
 
