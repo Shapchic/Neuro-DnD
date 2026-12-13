@@ -32,7 +32,7 @@ Every single response MUST have two clearly separated sections followed by JSON 
 
 ## 5. Structured Metadata (` ```json ... ``` `)
 Include relevant fields from this contract:
-- **HP changes (MANDATORY on any hit, wound, trap, poison, or healing):** `hp_delta` (integer: negative on ANY enemy hit, wound, fall, burn, or poison consumed/applied, e.g. `"hp_delta": -5`; positive on healing like Estus/potion, e.g. `"hp_delta": 8`) or `hp` (absolute integer). Whenever the hero takes damage, drinks poison, or heals in the scene, you MUST include `"hp_delta"` in JSON!
+- **HP changes (MANDATORY on any hit, wound, trap, poison, or healing):** `hp_delta` (valid JSON integer WITHOUT a leading `+` sign: negative on ANY enemy hit, wound, fall, burn, or poison consumed/applied, e.g. `"hp_delta": -5`; positive integer on healing like Estus/potion, e.g. `"hp_delta": 8`, NEVER `+8`) or `hp` (absolute integer). Whenever the hero takes damage, drinks poison, or heals in the scene, you MUST include `"hp_delta"` in JSON!
 - **Dice checks:** `roll_sides` (`20`, `100`, `6`, etc.), `roll_reason` (short check name), `roll_dc` (optional integer DC).
 - **Inventory & Abilities (never modify `traits`):**
   - `inventory_add`: array of strings or `{ "name": "...", "equipped": true/false }`
