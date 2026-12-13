@@ -110,17 +110,42 @@ def normalize_master_meta(meta: Optional[Dict[str, Any]]) -> Optional[Dict[str, 
         coerced_delta = _parse_signed_int(normalized.get("hp_delta"))
         if coerced_delta is not None:
             normalized["hp_delta"] = coerced_delta
-    # Map legacy hp_change / damage -> hp_delta if hp_delta isn't explicitly set
+    # Map legacy hp_change / heal / damage -> hp_delta if hp_delta isn't explicitly set
     if "hp_delta" not in normalized:
         coerced_change = _parse_signed_int(normalized.get("hp_change"))
         if coerced_change is not None:
             normalized["hp_delta"] = coerced_change
         else:
-            dmg = _parse_signed_int(normalized.get("damage") if "damage" in normalized else normalized.get("hp_damage"))
-            if dmg is not None and dmg != 0:
-                normalized["hp_delta"] = -abs(dmg)
+            heal = _parse_signed_int(
+                normalized.get("heal")
+                if "heal" in normalized
+                else (normalized.get("healing") if "healing" in normalized else normalized.get("hp_heal"))
+            )
+            if heal is not None and heal != 0:
+                normalized["hp_delta"] = abs(heal)
+            else:
+                dmg = _parse_signed_int(normalized.get("damage") if "damage" in normalized else normalized.get("hp_damage"))
+                if dmg is not None and dmg != 0:
+                    normalized["hp_delta"] = -abs(dmg)
 
     return normalized
+
+
+_JSON_TOKEN_OR_QUIRK_RE = re.compile(
+    r'("(?:\\.|[^"\\])*")|(?<=[:\[,\s])\+(?=\d)|,\s*(?=[}\]])'
+)
+
+
+def _loads_ai_meta_json(json_str: str) -> Any:
+    """Parses AI metadata JSON, repairing common LLM quirks like `"hp_delta": +6` or trailing commas."""
+    try:
+        return json.loads(json_str)
+    except json.JSONDecodeError:
+        repaired = _JSON_TOKEN_OR_QUIRK_RE.sub(
+            lambda m: m.group(1) if m.group(1) is not None else "",
+            json_str,
+        )
+        return json.loads(repaired)
 
 
 _META_FENCE_START_RE = re.compile(
@@ -204,20 +229,57 @@ _NEGATED_HARM_RE = re.compile(
 )
 _INFLICTED_HARM_RE = re.compile(
     r"(?:(?:враг\w*|противник\w*|страж\w*|капитан\w*|рыцар\w*|гоблин\w*|орк\w*|тролл\w*|волк\w*|"
-    r"монстр\w*|разбойник\w*|скелет\w*|утопленник\w*|босс\w*|клинок|меч|топор|стрел\w*|копь[ёе]|"
-    r"кинжал|когот\w*|лап\w*|пламя|огонь|ловушк\w*|шип\w*|удар\w*|ожог\w*)[^.\n]{0,65}"
-    r"(?:наносит\s+(?:тебе|герою)|нанёс\s+(?:тебе|герою)|нанес\s+(?:тебе|герою)|ранит|ранил|поранил|"
-    r"пронзает|пронзил|врезается|врезался|ударяет|ударил|рубит|рубанул|кусает|укусил|жалит|ужалил|"
-    r"обжигает|обжёг|обожгл\w*|сбивает\s+тебя|хлещет\s+тебя)|"
-    r"(?:выпиваешь|выпил|глотаешь|проглотил|хлебнул)[^.\n]{0,50}(?:яд\w*|отрав\w*|токсин\w*)|"
-    r"(?:яд\w*|отрав\w*|токсин\w*)[^.\n]{0,45}(?:разливается|обжигает|отравляет|ослабляет|ослабил|поражает|действует|жжёт)|"
-    r"кровь\s+(?:течёт|стекает|хлынула|брызнула)\s+(?:по\s+тво|из\s+тво)|"
-    r"получаешь\s+(?:\d+\s*)?(?:урон|ранен\w*|ожог\w*|отравлен\w*)|"
-    r"ты\s+(?:ранен|обожжён|отравлен)|тебя\s+ранили)",
+    r"монстр\w*|разбойник\w*|скелет\w*|утопленник\w*|босс\w*|существ\w*|твар\w*|звер\w*|он|она|"
+    r"клинок|меч\w*|топор\w*|стрел\w*|копь[ёе]|кинжал\w*|когот\w*|когт\w*|лап\w*|кулак\w*|кулач\w*|"
+    r"дубин\w*|молот\w*|палиц\w*|пламя|огонь|ловушк\w*|шип\w*|удар\w*|ожог\w*)[^.\n]{0,65}"
+    r"(?:наносит\s+(?:тебе|герою)|нан[ёе]с\s+(?:тебе|герою)|"
+    r"(?:наносит|нан[ёе]с|бросает|бросил|обрушивает|обрушил)\s+[^.\n]{0,25}удар[^.\n]{0,20}(?:по\s+тебе|в\s+тебя|на\s+тебя|тебе|герою)|"
+    r"бь[ёе]т(?:\s+по)?\s+теб\w*|ранит|ранил|поранил|пронзает|пронзил|врезается|врезался|"
+    r"ударяет|ударил|рубит|рубанул|кусает|укусил|жалит|ужалил|обжигает|обж[ёе]г|обожгл\w*|"
+    r"сбивает\s+тебя|хлещет\s+(?:по\s+)?теб\w*|поражает\s+тебя|задевает\s+тебя|рассекает\s+(?:тебя|тво\w*)|"
+    r"отбрасывает\s+тебя|швыряет\s+тебя)|"
+    r"(?:удар\w*|выпад\w*|атак\w*|укус\w*|порез\w*)[^.\n]{0,25}(?:по\s+тебе|в\s+тебя|попадает\s+(?:в\s+тебя|по\s+тебе)|приходится\s+(?:по\s+тебе|в\s+тво\w*))|"
+    r"(?:ущерб\w*|вред\w*|урон\w*)[^.\n]{0,25}(?:для\s+)?твое(?:го|му)\s+здоровь\w*|"
+    r"тво[яёеи]\w*\s+(?:ног\w*|рук\w*|тел\w*|спин\w*|голов\w*|плеч\w*|груд\w*|бок\w*|лиц\w*|ребр\w*|р[ёе]бр\w*|колен\w*)\s+"
+    r"(?:получает|получил\w*|поврежден\w*|сломан\w*|рассечен\w*|пронзен\w*|обожжен\w*)|"
+    r"(?:падаешь|упал\w*|рухнул\w*|срываешься|сорвал\w*)[^.\n]{0,45}(?:удар\w*|земл\w*|камн\w*|пол\w*|обрыв\w*|больно|сильно|травм\w*|вывих\w*|сломал\w*|разбил\w*)|"
+    r"(?:выпиваешь|выпил\w*|глотаешь|проглотил\w*|хлебнул\w*)[^.\n]{0,50}(?:яд\w*|отрав\w*|токсин\w*)|"
+    r"(?:яд\w*|отрав\w*|токсин\w*)[^.\n]{0,45}(?:разливается|обжигает|отравляет|ослабляет|ослабил|поражает|действует|жж[ёе]т)|"
+    r"кровь\s+(?:теч[ёе]т|стекает|хлынула|брызнула)\s+(?:по\s+тво|из\s+тво)|"
+    r"(?:получаешь|получил\w*)\s+(?:[^.\n]{0,20})?(?:урон\w*|ранен\w*|ожог\w*|отравлен\w*|травм\w*|ущерб\w*|ушиб\w*|перелом\w*|удар\w*)|"
+    r"(?:теряешь|потерял\w*)\s+(?:часть\s+)?(?:здоровь\w*|хп|hp|кровь)|"
+    r"ты\s+(?:ранен\w*|обожж[ёе]н\w*|отравлен\w*|травмирован\w*|истекаешь\s+кровью)|"
+    r"тебя\s+(?:ранили|ударили|обожгли|отравили|сбили\s+с\s+ног)|"
+    r"(?:strikes?|hits?|slashes?|stabs?|bites?|burns?|wounds?|injures?)\s+you\b|"
+    r"you\s+(?:take|suffer)\s+(?:\d+\s*)?(?:damage|a\s+(?:hit|blow|wound)|injury)|"
+    r"you\s+(?:are|get)\s+(?:wounded|injured|burned|poisoned|hit|struck))",
     re.IGNORECASE,
 )
 _SEVERE_HARM_RE = re.compile(
-    r"(?:сильн\w*|глубок\w*|тяжёл\w*|тяжел\w*|смертельн\w*|серьёзн\w*|серьезн\w*|яд\w*|отрав\w*|токсин\w*|критическ\w*)",
+    r"(?:сильн\w*|глубок\w*|тяж[ёе]л\w*|смертельн\w*|серь[ёе]зн\w*|сокрушительн\w*|мощн\w*|"
+    r"больш\w*\s+ущерб\w*|травм\w*|перелом\w*|яд\w*|отрав\w*|токсин\w*|критическ\w*)",
+    re.IGNORECASE,
+)
+_NEGATED_HEAL_RE = re.compile(
+    r"(?:не\s+(?:помог\w*|подействовал\w*|восстановил\w*|исцелил\w*|залечил\w*|удалось\s+(?:выпить|исцел\w*|восстанов\w*))|"
+    r"пуст\w*\s+(?:фляг\w*|склянк\w*|бутыл\w*)|фляг\w*\s+пуст\w*|"
+    r"зель\w*\s+(?:не\s+подейств\w*|испорч\w*|кончил\w*|закончил\w*)|"
+    r"яд\w*|отрав\w*|токсин\w*|poison\w*|empty\s+(?:flask|potion)|no\s+effect)",
+    re.IGNORECASE,
+)
+_APPLIED_HEALING_RE = re.compile(
+    r"(?:(?:выпиваешь|выпил\w*|пьешь|пьёшь|отпиваешь|отпил\w*|хлебнул\w*|осушаешь|осушил\w*|"
+    r"используешь|использовал\w*|применяешь|применил\w*|drink\w*|drank|sip\w*|quaff\w*)[^.\n]{0,60}"
+    r"(?:эстус\w*|фляг\w*|зель\w*\s+(?:лечен\w*|исцелен\w*|здоровь\w*|жизн\w*|восстановлен\w*)|"
+    r"(?:лечебн\w*|целебн\w*)\s+(?:зель\w*|эликсир\w*|настой\w*|отвар\w*)|"
+    r"эликсир\w*\s+(?:жизн\w*|здоровь\w*|исцелен\w*)|estus|healing\s+potion|health\s+potion)|"
+    r"(?:фляг\w*\s+(?:с\s+)?эстус\w*|эстус\w*|(?:лечебн\w*|целебн\w*)\s+зель\w*|"
+    r"зель\w*\s+(?:лечен\w*|исцелен\w*|здоровь\w*))[^.\n]{0,45}"
+    r"(?:пьешь|пьёшь|выпиваешь|выпил\w*|отпиваешь|отпил\w*|осушаешь|осушил\w*|восстанов\w*|исцел\w*)|"
+    r"(?:твои|тво[ёе])?\s*(?:ран\w*\s+(?:начинают\s+)?зажива\w*|ран\w*\s+затягива\w*|"
+    r"здоровь\w*\s+(?:восстанавлива\w*|возвраща\w*)|силы\s+возвраща\w*|энергия\s+возвраща\w*|"
+    r"восстанавливаешь\s+(?:свои\s+)?(?:силы|здоровье|жизн\w*|хп|hp)|исцеляешь\s+(?:свои\s+)?ран\w*|"
+    r"wounds?\s+(?:begin\s+to\s+)?heal|health\s+(?:is\s+)?restored|regain\w*\s+(?:strength|health|hp)))",
     re.IGNORECASE,
 )
 
@@ -244,31 +306,42 @@ def _strip_prose_hp_and_json_headers(text: str) -> str:
 
 
 def _recover_hp_from_prose(text_content: str, meta_data: Optional[Dict[str, Any]]) -> tuple[str, Optional[Dict[str, Any]]]:
-    """Extracts leaked prose HP indicators or missed enemy-hit / poison damage into meta."""
-    if not isinstance(meta_data, dict) or "error" in meta_data:
-        return _strip_prose_hp_and_json_headers(text_content), meta_data
-    if "hp" in meta_data or "hp_delta" in meta_data:
-        return _strip_prose_hp_and_json_headers(text_content), meta_data
+    """Extracts leaked prose HP indicators or missed enemy-hit / poison / healing into meta."""
+    if isinstance(meta_data, dict):
+        has_explicit_hp = "hp" in meta_data and meta_data.get("hp") is not None
+        has_nonzero_delta = isinstance(meta_data.get("hp_delta"), int) and meta_data.get("hp_delta") != 0
+        if has_explicit_hp or has_nonzero_delta:
+            return _strip_prose_hp_and_json_headers(text_content), meta_data
+
+    def _set_meta(key: str, value: Any) -> Dict[str, Any]:
+        target = dict(meta_data) if isinstance(meta_data, dict) else {}
+        target[key] = value
+        return target
 
     delta_match = _PROSE_HP_DELTA_RE.search(text_content)
     if delta_match:
-        meta_data["hp_delta"] = int(delta_match.group(1))
-        return _strip_prose_hp_and_json_headers(text_content), meta_data
+        return _strip_prose_hp_and_json_headers(text_content), _set_meta("hp_delta", int(delta_match.group(1)))
 
     frac_match = _PROSE_HP_FRACTION_RE.search(text_content) or _PROSE_HP_SENTENCE_RE.search(text_content)
     if frac_match:
-        meta_data["hp"] = int(frac_match.group(1))
-        return _strip_prose_hp_and_json_headers(text_content), meta_data
+        return _strip_prose_hp_and_json_headers(text_content), _set_meta("hp", int(frac_match.group(1)))
 
     cleaned = _strip_prose_hp_and_json_headers(text_content)
     part1 = _extract_part1_for_harm_check(cleaned)
+    harm_delta = 0
+    heal_delta = 0
     for sentence in re.split(r"[.!?\n]+", part1):
         s = sentence.strip()
-        if not s or _NEGATED_HARM_RE.search(s):
+        if not s:
             continue
-        if _INFLICTED_HARM_RE.search(s):
-            meta_data["hp_delta"] = -6 if _SEVERE_HARM_RE.search(s) else -4
-            break
+        if not _NEGATED_HARM_RE.search(s) and _INFLICTED_HARM_RE.search(s):
+            harm_delta = min(harm_delta, -6 if _SEVERE_HARM_RE.search(s) else -4)
+        if heal_delta == 0 and not _NEGATED_HEAL_RE.search(s) and _APPLIED_HEALING_RE.search(s):
+            heal_delta = 6
+
+    net_delta = harm_delta + heal_delta
+    if net_delta != 0:
+        return cleaned, _set_meta("hp_delta", net_delta)
 
     return cleaned, meta_data
 
@@ -291,7 +364,7 @@ def parse_ai_response(response_text: str) -> AICompleteResponse:
         json_str = json_block_match.group(1)
         text_content = response_text.replace(json_block_match.group(0), "").strip()
         try:
-            meta_data = normalize_master_meta(json.loads(json_str))
+            meta_data = normalize_master_meta(_loads_ai_meta_json(json_str))
         except json.JSONDecodeError:
             logger.warning("Failed to parse JSON metadata from AI response: %s", json_str)
             meta_data = {"error": "failed_to_parse_json"}
@@ -371,7 +444,8 @@ def _build_game_context_section(
         "grounded in Campaign Premise (never stall with 'tense air' or vague sounds alone, never repeat "
         "previous action options, never pull unrelated NPCs from Character Motivation Note). "
         "Whenever the hero is hit, wounded, burned, trapped, poisoned, or drinks healing/poison, "
-        "ALWAYS output integer `hp_delta` (e.g. -5 or +6) inside the JSON block — never write HP numbers in prose."
+        "ALWAYS output integer `hp_delta` as a valid JSON number without a leading '+' sign "
+        "(e.g. -5 for damage or 6 for healing) inside the JSON block — never write HP numbers in prose."
     )
     return "\n".join(sections)
 

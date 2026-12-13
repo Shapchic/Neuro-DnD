@@ -2812,6 +2812,61 @@ def test_parse_ai_response_recovers_hp_from_strings_prose_and_harm_events():
     assert p6.meta["hp"] == 26
     assert "26/32" not in p6.text
 
+    # Case 7: Leading '+' in JSON number (e.g. "hp_delta": +6) and trailing comma are parsed cleanly
+    plus_json = (
+        "### Часть 1: Сцена\nТы достаёшь флягу с Эстусом и пьешь её содержимое.\n\n"
+        "### Часть 2: Действия\n1. Продолжить бой.\n"
+        '```json\n{\n  "location": "Таверна у леса",\n  "hp_delta": +6,\n  "journal": "Выпил Эстус (+6 HP)",\n}\n```'
+    )
+    p7 = parse_ai_response(plus_json)
+    assert p7.meta["hp_delta"] == 6
+    assert p7.meta["location"] == "Таверна у леса"
+    assert p7.meta["journal"] == "Выпил Эстус (+6 HP)"
+
+    # Case 8: Estus / healing potion in Part 1 without JSON hp_delta recovers positive hp_delta
+    estus_no_delta = (
+        "### Часть 1: Сцена\nТы достаёшь флягу с Эстусом и пьешь её содержимое, чтобы восстановить свои силы. "
+        "Гоблин, получивший ранение от твоей атаки, готовится к следующему раунду.\n\n"
+        "### Часть 2: Действия\n1. Продолжить атаку.\n"
+        '```json\n{"location": "Таверна у леса"}\n```'
+    )
+    p8 = parse_ai_response(estus_no_delta)
+    assert p8.meta["hp_delta"] > 0
+
+    # Case 9: Empty flask / negated healing must NOT increase HP
+    empty_flask = (
+        "### Часть 1: Сцена\nТы тянешься к фляге с Эстусом, но фляга пуста.\n\n"
+        "### Часть 2: Действия\n1. Отступить.\n"
+        '```json\n{"location": "Таверна у леса"}\n```'
+    )
+    p9 = parse_ai_response(empty_flask)
+    assert "hp_delta" not in p9.meta
+
+    # Case 10: Legacy heal key normalizes to positive hp_delta
+    assert normalize_master_meta({"heal": "7"})["hp_delta"] == 7
+
+    # Case 11: Real goblin punch scene with bogus hp_delta=0 or omitted hp_delta still deals damage
+    goblin_punch = (
+        "### Часть 1: Сцена\nГоблин воспользовался моментом, когда ты был занят использованием зелья Эстуса "
+        "и в слабой позиции после падения. Он бросает внезапный удар по тебе своим кулачком. "
+        "Твое тело ослаблено болью и не успевает должным образом защититься, "
+        "что приводит к ещё большему ущербу для твоего здоровья.\n\n"
+        "### Часть 2: Действия\n1. Осмотреться.\n"
+        '```json\n{"location": "Таверна у леса", "hp_delta": 0}\n```'
+    )
+    p11 = parse_ai_response(goblin_punch)
+    assert p11.meta["hp_delta"] <= -6
+
+    # Case 12: Fall & leg injury without JSON hp_delta deals damage
+    fall_injury = (
+        "### Часть 1: Сцена\nТы теряешь равновесие и падаешь, сильно ударившись о землю. "
+        "Твоя нога получает серьёзную травму, и ты чувствуешь, как боль разливается по телу.\n\n"
+        "### Часть 2: Действия\n1. Использовать зелье Эстуса.\n"
+        '```json\n{"location": "Таверна у леса"}\n```'
+    )
+    p12 = parse_ai_response(fall_injury)
+    assert p12.meta["hp_delta"] <= -6
+
 
 def test_coop_journal_preserves_sender_for_host_and_guest(client: TestClient):
     host_code, _ = _register_user(client, "TrueAdam", "adam@lordran.org")
