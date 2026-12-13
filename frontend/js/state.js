@@ -73,7 +73,11 @@ export function loadSavedPreferences() {
   const savedSfx = localStorage.getItem('sfxVolume');
 
   if (savedLang === 'ru' || savedLang === 'en') state.language = savedLang;
-  if (['castle', 'shrine', 'majula', 'firelink3'].includes(savedScene)) state.heroScene = savedScene;
+  if (savedScene === 'majula') {
+    state.heroScene = 'portal';
+  } else if (['castle', 'shrine', 'portal', 'firelink3'].includes(savedScene)) {
+    state.heroScene = savedScene;
+  }
   if (['location', 'every_turn', 'manual'].includes(savedAutoGen)) state.sceneAutoGenMode = savedAutoGen;
   if (savedAmb !== null && !Number.isNaN(Number(savedAmb))) state.ambienceVolume = Number(savedAmb);
   if (savedSfx !== null && !Number.isNaN(Number(savedSfx))) state.sfxVolume = Number(savedSfx);
@@ -440,12 +444,12 @@ export const SCENE_PALETTES = {
     background: '#080d0a',
     papyrus: '#151e18',
   },
-  // Закат в Маджуле (DS2): тёплое янтарное золото и закатная терракота
-  majula: {
-    primary: '#e8a94e',
-    secondary: '#9c4324',
-    background: '#140f0b',
-    papyrus: '#251a12',
+  // Багровый Портал: пылающий алый разлом, ночной индиго и обсидиановый камень
+  portal: {
+    primary: '#ea5c36',
+    secondary: '#8a1e1c',
+    background: '#0a0b12',
+    papyrus: '#1b1418',
   },
   // Храм Огня Пепла (DS3): холодный пепельный сланец, серебро и винный багрянец
   firelink3: {

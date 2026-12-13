@@ -143,13 +143,25 @@ export function landingPage() {
 
       <!-- Главный баннер -->
       <section class="relative min-h-[88vh] flex items-center justify-center pt-16 overflow-hidden dark-vignette">
-        <img
-          src="${activeScene.img}"
-          alt="${t(activeScene.nameKey)}"
-          class="absolute inset-0 w-full h-full object-cover ${activeScene.imgClass || 'object-center'} pixel-art opacity-95 vivid-art"
-        />
-        <div class="absolute inset-0 bg-gradient-to-b from-[#0b0d10]/55 via-[#0b0d10]/15 to-[#0b0d10]/88"></div>
-        ${bonfireEffects('hero')}
+        ${
+          activeScene.aspectLockedStage
+            ? `<div class="hero-scene-stage" aria-hidden="true">
+                <img
+                  src="${activeScene.img}"
+                  alt="${t(activeScene.nameKey)}"
+                  class="w-full h-full object-cover pixel-art opacity-95 vivid-art"
+                />
+                ${bonfireEffects('hero')}
+              </div>
+              <div class="absolute inset-0 bg-gradient-to-b from-[#0b0d10]/55 via-[#0b0d10]/15 to-[#0b0d10]/88 pointer-events-none z-[7]"></div>`
+            : `<img
+                src="${activeScene.img}"
+                alt="${t(activeScene.nameKey)}"
+                class="absolute inset-0 w-full h-full object-cover ${activeScene.imgClass || 'object-center'} pixel-art opacity-95 vivid-art"
+              />
+              <div class="absolute inset-0 bg-gradient-to-b from-[#0b0d10]/55 via-[#0b0d10]/15 to-[#0b0d10]/88"></div>
+              ${bonfireEffects('hero')}`
+        }
 
         <div class="relative z-10 max-w-4xl mx-auto px-6 text-center py-20">
           <p class="anim-hero-epigraph font-lore italic text-xl sm:text-2xl text-[#efe5d4] drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] tracking-wide mb-3">

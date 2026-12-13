@@ -56,6 +56,88 @@ export function tornEdge(fillColor, idSuffix, flip = false) {
 export function bonfireEffects(mode = 'hero') {
   if (mode === 'hero') {
     const scene = HERO_SCENES.find((s) => s.id === state.heroScene) || HERO_SCENES[0];
+
+    // Особая композиция для Багрового Портала: компактные язычки огня на пламени + вихрь + луна и гроза
+    if (scene.portalFx || Array.isArray(scene.sideFires)) {
+      const sideFiresHtml = (scene.sideFires || [])
+        .map(
+          (f) => `
+            <span class="flame-wisp" style="--fire-x:${f.x};--fire-y:${f.y};--fire-scale:${f.scale || 0.8};--fire-dur:${f.dur || '1.3s'};--fire-delay:${f.delay || '0s'};" aria-hidden="true"></span>
+            <span class="flame-wisp flame-wisp--core" style="--fire-x:${f.x};--fire-y:${f.y};--fire-scale:${f.scale || 0.8};--fire-dur:${f.dur || '1.3s'};--fire-delay:${f.delay || '0s'};" aria-hidden="true"></span>`
+        )
+        .join('');
+
+      const moonHtml = scene.moonFx
+        ? `
+          <div class="portal-moon-glow" style="--moon-x:${scene.moonFx.x};--moon-y:${scene.moonFx.y};" aria-hidden="true"></div>`
+        : '';
+
+      const stormHtml = scene.stormFx
+        ? `
+          <div class="portal-storm-sky" aria-hidden="true"></div>
+          <div class="portal-storm-flash portal-storm-flash--right" aria-hidden="true"></div>
+          <div class="portal-storm-flash portal-storm-flash--left" aria-hidden="true"></div>
+          <svg class="portal-storm-bolt" viewBox="0 0 120 180" fill="none" aria-hidden="true">
+            <path d="M68 2 L54 44 L72 48 L48 98 L62 102 L36 168" stroke="#e4f2ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M54 44 L36 68 M48 98 L28 118" stroke="#a8ceff" stroke-width="1.3" stroke-linecap="round" />
+          </svg>`
+        : '';
+
+      const portalHtml = scene.portalFx
+        ? `
+          <div class="portal-vortex-fx" style="--portal-x:${scene.portalFx.x};--portal-y:${scene.portalFx.y};" aria-hidden="true">
+            <div class="portal-rift-aura"></div>
+            <div class="portal-rift-swirl"></div>
+            <div class="portal-rift-swirl portal-rift-swirl--inner"></div>
+            <div class="portal-rift-ripple"></div>
+            <div class="portal-rift-ripple portal-rift-ripple--delayed"></div>
+            <div class="portal-rift-core"></div>
+          </div>`
+        : '';
+
+      const sideEmbers = [
+        // Угольки из левых язычков пламени
+        { left: 8.4, startY: 24, size: 2.8, dur: 3.8, delay: 0.1, sway: 16, drift: 22, alt: false, soft: false },
+        { left: 10.4, startY: 26, size: 3.6, dur: 4.9, delay: 1.1, sway: 22, drift: 28, alt: true, soft: true },
+        { left: 13.4, startY: 24, size: 2.6, dur: 3.5, delay: 0.6, sway: 14, drift: 18, alt: false, soft: false },
+        { left: 15.2, startY: 21, size: 2.4, dur: 3.2, delay: 1.9, sway: 12, drift: -12, alt: true, soft: false },
+        { left: 21.3, startY: 36, size: 3.2, dur: 4.4, delay: 1.4, sway: 18, drift: 22, alt: false, soft: false },
+        { left: 29.8, startY: 38, size: 3.0, dur: 4.1, delay: 2.5, sway: 18, drift: 16, alt: true, soft: true },
+        { left: 35.8, startY: 42, size: 2.6, dur: 3.7, delay: 0.4, sway: 14, drift: 16, alt: false, soft: false },
+        { left: 11.2, startY: 27, size: 2.5, dur: 4.0, delay: 2.8, sway: 16, drift: 24, alt: true, soft: false },
+        // Угольки из правых язычков пламени
+        { left: 64.3, startY: 41, size: 2.6, dur: 3.8, delay: 0.5, sway: -14, drift: -16, alt: true, soft: false },
+        { left: 70.5, startY: 38, size: 3.2, dur: 4.5, delay: 1.6, sway: -18, drift: -20, alt: false, soft: true },
+        { left: 78.7, startY: 36, size: 3.0, dur: 4.2, delay: 0.8, sway: -18, drift: -22, alt: true, soft: false },
+        { left: 85.4, startY: 22, size: 2.4, dur: 3.3, delay: 2.1, sway: -12, drift: 12, alt: false, soft: false },
+        { left: 88.8, startY: 26, size: 3.6, dur: 4.8, delay: 1.3, sway: -22, drift: -28, alt: true, soft: true },
+        { left: 91.2, startY: 25, size: 2.8, dur: 3.9, delay: 0.2, sway: -16, drift: -22, alt: false, soft: false },
+        { left: 87.6, startY: 27, size: 2.5, dur: 4.1, delay: 2.9, sway: -16, drift: -20, alt: true, soft: false },
+        { left: 72.0, startY: 37, size: 2.8, dur: 4.3, delay: 2.3, sway: -14, drift: -18, alt: false, soft: false },
+        // Багровые искры из самого портала
+        { left: 47.4, startY: 46, size: 2.8, dur: 4.2, delay: 0.2, sway: -16, drift: -22, alt: false, soft: false, portal: true },
+        { left: 49.0, startY: 50, size: 3.6, dur: 4.9, delay: 1.6, sway: 20, drift: 16, alt: true, soft: true, portal: true },
+        { left: 50.2, startY: 44, size: 2.6, dur: 3.7, delay: 0.9, sway: -12, drift: 18, alt: false, soft: false, portal: true },
+        { left: 51.5, startY: 48, size: 3.4, dur: 4.6, delay: 2.4, sway: 18, drift: -16, alt: true, soft: false, portal: true },
+        { left: 52.6, startY: 45, size: 3.0, dur: 4.0, delay: 3.2, sway: 14, drift: 22, alt: false, soft: true, portal: true },
+        { left: 48.5, startY: 53, size: 2.4, dur: 3.4, delay: 2.8, sway: -18, drift: -12, alt: true, soft: false, portal: true },
+      ];
+
+      return `
+        ${moonHtml}
+        ${stormHtml}
+        ${sideFiresHtml}
+        ${portalHtml}
+        <div class="ember-field" aria-hidden="true">
+          ${sideEmbers
+            .map(
+              (e) =>
+                `<span class="ember ${e.alt ? 'ember--alt' : ''} ${e.soft ? 'ember--soft' : ''} ${e.portal ? 'ember--portal' : ''}" style="left:${e.left}%;--start-y:${e.startY}%;width:${e.size}px;height:${e.size}px;--dur:${e.dur}s;--delay:${e.delay}s;--sway:${e.sway}px;--drift:${e.drift}px;"></span>`
+            )
+            .join('')}
+        </div>`;
+    }
+
     const baseLeft = parseFloat(scene.fireX);
     const baseY = parseFloat(scene.fireY);
     const embers = [
