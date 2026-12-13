@@ -1,11 +1,16 @@
 """
 Live integration test for AI Dungeon Master with the real Qwen model via Ollama.
 Run:
-    python test_live_dm.py
+    python scripts/run_live_dm.py
 """
 import sys
 import asyncio
+from pathlib import Path
 from unittest.mock import patch, AsyncMock
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8")

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 
-import image as comfy_image
+from server.utils import image as comfy_image
 from server.core import config
 from server.core.limiter import gpu_limiter
 from server.core.models import (

@@ -722,7 +722,7 @@ def test_ai_complete_uses_hero_reference_portrait_when_hero_in_scene(client: Tes
         ref_p = kwargs.get("reference_image_path")
         cache_prompt = kwargs["prompt"]
         if ref_p:
-            import image as comfy_image
+            from server.utils import image as comfy_image
             cache_prompt = f"[ref:{comfy_image._file_sha256(Path(ref_p))[:16]}] {cache_prompt}"
         cached = image_cache.save_to_cache(
             prompt=cache_prompt,
@@ -1866,9 +1866,9 @@ def test_image_ws_deadline_and_no_socket_monkeypatch(isolated_env, monkeypatch):
     import io
     import socket
     import time
-    import image as comfy_image
+    from server.utils import image as comfy_image
 
-    assert socket.getaddrinfo.__module__ != "image"
+    assert socket.getaddrinfo.__module__ != comfy_image.__name__
 
     class FakeHTTPResp:
         def __init__(self, body: bytes):
@@ -1914,7 +1914,7 @@ def test_image_ws_deadline_and_no_socket_monkeypatch(isolated_env, monkeypatch):
 
 def test_image_generate_saves_only_cache_file_without_prefix_duplicate(isolated_env, monkeypatch):
     import io
-    import image as comfy_image
+    from server.utils import image as comfy_image
 
     png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRclean_cache_only"
 
@@ -2461,7 +2461,7 @@ def test_checkpoint_restore_handles_legacy_invalid_journal_and_clears_cp_auto(cl
 
 def test_resolve_comfy_target_ignores_empty_fallback_ip(monkeypatch):
     import socket
-    import image as comfy_image
+    from server.utils import image as comfy_image
 
     monkeypatch.setenv("COMFYUI_FALLBACK_IP", "")
     monkeypatch.setattr(comfy_image.socket, "getaddrinfo", lambda *a, **kw: (_ for _ in ()).throw(socket.gaierror("DNS fail")))

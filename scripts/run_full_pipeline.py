@@ -3,7 +3,7 @@ Full End-to-End Test for Neuro-DnD AI Pipeline:
 1. Generates text narrative via Ollama (Qwen Text)
 2. Generates scene image via ComfyUI (Qwen Image 2.1 Turbo) over Tailscale
 Run:
-    python test_full_pipeline.py
+    python scripts/run_full_pipeline.py
 """
 import sys
 import os
@@ -12,7 +12,12 @@ import time
 import random
 import socket
 import urllib.parse
+from pathlib import Path
 import httpx
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8")
@@ -56,7 +61,7 @@ def generate_image(prompt_text: str, output_filename: str = "scene.png") -> str:
     print("=" * 60)
     print(f"Промпт для изображения: \"{prompt_text}\"")
 
-    template_path = os.path.join(os.path.dirname(__file__), "server", "workflows", "qwen_api.json")
+    template_path = PROJECT_ROOT / "server" / "workflows" / "qwen_api.json"
     with open(template_path, "r", encoding="utf-8") as f:
         wf = json.load(f)
 

@@ -1,9 +1,15 @@
 """
 Check connectivity and health of AI inference services (Ollama and ComfyUI) over Tailscale.
 Run:
-    python check_services.py
+    python scripts/check_services.py
 """
 import sys
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 import httpx
 from server.core import config
 
@@ -54,7 +60,7 @@ def check_ollama():
         print(f"   [-] Ошибка при генерации текста: {e}")
 
 def check_comfyui():
-    from image import _resolve_comfy_target
+    from server.utils.image import _resolve_comfy_target
 
     print("\n" + "=" * 60)
     print(f"2. ПРОВЕРКА COMFYUI (Генерация картинок):")

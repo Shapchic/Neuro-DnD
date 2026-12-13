@@ -128,7 +128,7 @@
 - `hp` / `hp_delta` (legacy `hp_change` на сервере автоматически нормализуется в `hp_delta`) — обновляет полоску здоровья и пишет запись в журнал; при `0 HP` показывается баннер **«ВЫ ПОГИБЛИ / YOU DIED»** с откатом к чекпоинту.
 - `roll_sides` — открывает анимированный SVG-куб `d{sides}`; при броске вызывается `POST /api/dice/roll` (`2..100`) и результат автоматически отправляется обратно в `POST /api/ai/complete`.
 - `location` — обновляет текущую сцену, карту пути и (при смене локации или отсутствии иллюстрации) автоматически подбирает/генерирует картинку локации даже если LLM не вернул `location_image_prompt`.
-- `hero_in_scene` + `hero.avatar_url` / `hero.appearance` — при присутствии героя в сцене `server/api/images.py` и `image.py` передают локальный референс-портрет в ComfyUI (`TextEncodeQwenImage21`) для сохранения внешности персонажа.
+- `hero_in_scene` + `hero.avatar_url` / `hero.appearance` — при присутствии героя в сцене `server/api/images.py` и `server/utils/image.py` передают локальный референс-портрет в ComfyUI (`TextEncodeQwenImage21`) для сохранения внешности персонажа.
 - `inventory_add` / `inventory_remove` и `abilities_add` / `abilities_remove` — обновляют инвентарь/способности и сохраняют их на сервер (`PUT /api/characters/{id}`); черты (`traits`) фиксированы.
 - `initiative` — массив рисует трекер инициативы; `null` скрывает блок после боя.
 
@@ -136,7 +136,7 @@
 
 ## 5. Интеграция картинок и галереи (`frontend/js/image_display.js` ↔ `server/api/images.py`)
 
-Модуль `frontend/js/image_display.js` экспортирует функции и глобальный хук `window.NeuroImages`, а генерация на бэкенде обслуживается модулями `server/api/images.py` и `image.py` с кэшем `server/utils/image_cache.py` (индекс изолирован в `data/cache/image_cache_index.json`, статика раздаётся с `/data/images/`):
+Модуль `frontend/js/image_display.js` экспортирует функции и глобальный хук `window.NeuroImages`, а генерация на бэкенде обслуживается модулями `server/api/images.py` и `server/utils/image.py` с кэшем `server/utils/image_cache.py` (индекс изолирован в `data/cache/image_cache_index.json`, статика раздаётся с `/data/images/`):
 
 - `pushSceneImage({ src, type, title, subtitle })` — `type`: `'location' | 'enemy' | 'prop'`
 - `setEnemyVisual({ src, name, subtitle })` — показать карточку активного врага/NPC поверх сцены

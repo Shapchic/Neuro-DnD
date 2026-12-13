@@ -40,7 +40,7 @@ Neuro-DnD/
 │   │   └── campaigns_repo.py    # Таблицы campaigns, journal_entries, checkpoints
 │   ├── game_logic/              # Правила, броски и промпты DM (prompts/system_prompt.txt)
 │   ├── workflows/               # Графы ComfyUI (qwen_api.json)
-│   └── utils/                   # Логирование с ротацией и LRU-кэш изображений
+│   └── utils/                   # Логирование, клиент ComfyUI (image.py) и LRU-кэш изображений
 ├── frontend/                    # SPA-клиент (HTML/CSS/JS, без сборщика)
 ├── data/                        # Локальные данные (в .gitignore)
 │   ├── neuro_dnd.db             # База данных SQLite (имя настраивается в .env -> DATABASE_NAME)
@@ -48,9 +48,8 @@ Neuro-DnD/
 │   ├── images/                  # Сгенерированные и закэшированные изображения
 │   ├── cache/                   # Индекс LRU-кэша изображений (image_cache_index.json)
 │   └── logs/                    # Логи сервера (server.log)
+├── scripts/                     # Утилиты диагностики и ручные скрипты проверки AI
 ├── tests/                       # Автотесты (pytest)
-├── image.py                     # Клиент ComfyUI (HTTP + WebSocket + референс-генерация)
-├── check_services.py            # Диагностика доступности Ollama, ComfyUI и FastAPI
 ├── setup.bat / run_dev.bat      # Установка и запуск под Windows
 └── .env.example                 # Шаблон переменных окружения
 ```
@@ -132,7 +131,7 @@ run_dev.bat
 
 Проверка подключения к Ollama, ComfyUI и локальному FastAPI:
 ```bash
-.venv\Scripts\python.exe check_services.py
+.venv\Scripts\python.exe scripts\check_services.py
 ```
 
 Запуск автотестов:

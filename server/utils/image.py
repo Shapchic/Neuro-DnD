@@ -237,10 +237,10 @@ def generate_image(
     # 1. Загружаем схему workflow
     workflow_file = Path(workflow_path)
     if not workflow_file.is_absolute():
-        script_dir = Path(__file__).parent
+        project_root = Path(__file__).resolve().parents[2]
         for candidate in (
-            script_dir / workflow_path,
-            script_dir / "server" / "workflows" / workflow_path,
+            project_root / workflow_path,
+            project_root / "server" / "workflows" / workflow_path,
         ):
             if candidate.exists():
                 workflow_file = candidate

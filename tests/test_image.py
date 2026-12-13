@@ -6,7 +6,7 @@ import requests
 # Add project root to sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from image import generate_image, _resolve_comfy_target
+from server.utils.image import generate_image, _resolve_comfy_target
 
 
 def _ensure_comfyui_reachable(probe_timeout: float = 3.0) -> None:
