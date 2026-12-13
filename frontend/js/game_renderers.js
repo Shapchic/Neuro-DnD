@@ -46,13 +46,13 @@ export function formatMasterSceneMarkup(text) {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   return escapeHtml(cleaned)
+    .replace(/(^|\n)[ \t]*[-*•][ \t]+/g, '$1<span class="text-[#c88b3a] mr-1.5">◆</span>')
+    .replace(/(^|\n)[ \t]*(?:\*\*)?(\d+\.)(?:\*\*)?[ \t]+/g, '$1<span class="font-mono text-[#c88b3a] mr-1">$2</span>')
     .replace(
       /(?:^|\n)#{1,4}\s+([^\n]+)\n*/g,
       (_, heading) =>
         `\n<span class="block font-display text-[11px] uppercase tracking-[0.18em] text-[#c88b3a] mt-3 mb-1.5">${normalizeMasterHeadingLabel(heading)}</span>`
     )
-    .replace(/(^|\n)[ \t]*[-*•][ \t]+/g, '$1<span class="text-[#c88b3a] mr-1.5">◆</span>')
-    .replace(/(^|\n)[ \t]*(\d+\.)[ \t]+/g, '$1<span class="font-mono text-[#c88b3a] mr-1">$2</span>')
     .replace(/\*\*([^*\n]+?)\*\*/g, '<strong class="text-[#f7f0e2] font-semibold">$1</strong>')
     .replace(/(^|[^*\w])\*([^*\n]+?)\*(?!\*)/g, '$1<em class="text-[#dfd6c3] italic">$2</em>')
     .replace(

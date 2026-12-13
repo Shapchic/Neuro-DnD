@@ -199,7 +199,7 @@
       assert(html.includes('<strong') && html.includes('рыцаря'), 'Bold formatted');
       assert(html.includes('<em') && html.includes('тень'), 'Italic formatted');
       assert(html.includes('<code') && html.includes('ключом'), 'Inline code formatted');
-      assert(html.includes('◆') && html.includes('1.'), 'Bullet and numbered lists formatted');
+      assert(html.includes('◆') && html.includes('<span class="font-mono text-[#c88b3a] mr-1">1.</span>'), 'Bullet and numbered lists formatted');
     });
 
     test('shouldAutoGenerateSceneLocation enforces location, every_turn, and manual modes', () => {
