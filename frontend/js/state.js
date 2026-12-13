@@ -48,6 +48,7 @@ export const state = {
   theme: 'dark',
   language: 'ru',
   heroScene: 'castle',
+  sceneAutoGenMode: 'location', // 'location' | 'every_turn' | 'manual'
   ambienceVolume: 45,
   sfxVolume: 60,
   ambienceEnabled: false,
@@ -59,20 +60,35 @@ export const state = {
   chatMessages: [],
 };
 
+export function getActiveHero() {
+  const list = state.characters || [];
+  return list.find((c) => c.id === state.selectedCharacterId) || list[0] || null;
+}
+
 export function loadSavedPreferences() {
   const savedLang = localStorage.getItem('language');
   const savedScene = localStorage.getItem('heroScene');
+  const savedAutoGen = localStorage.getItem('sceneAutoGenMode');
   const savedAmb = localStorage.getItem('ambienceVolume');
   const savedSfx = localStorage.getItem('sfxVolume');
 
   if (savedLang === 'ru' || savedLang === 'en') state.language = savedLang;
-  if (['castle', 'shrine', 'majula', 'firelink3'].includes(savedScene)) state.heroScene = savedScene;
+  if (savedScene === 'majula') {
+    state.heroScene = 'portal';
+  } else if (['castle', 'shrine', 'portal', 'firelink3'].includes(savedScene)) {
+    state.heroScene = savedScene;
+  }
+  if (['location', 'every_turn', 'manual'].includes(savedAutoGen)) state.sceneAutoGenMode = savedAutoGen;
   if (savedAmb !== null && !Number.isNaN(Number(savedAmb))) state.ambienceVolume = Number(savedAmb);
   if (savedSfx !== null && !Number.isNaN(Number(savedSfx))) state.sfxVolume = Number(savedSfx);
 }
 
 export function saveScenePreference() {
   localStorage.setItem('heroScene', state.heroScene);
+}
+
+export function saveSceneAutoGenPreference() {
+  localStorage.setItem('sceneAutoGenMode', state.sceneAutoGenMode);
 }
 
 export function saveAudioPreferences() {
@@ -403,7 +419,7 @@ export function mergeServerCheckpoints(campaignId, serverItems) {
     });
 
     const sorted = Array.from(byId.values())
-      .toSorted((a, b) => new Date(b.savedAt || 0) - new Date(a.savedAt || 0))
+      .sort((a, b) => new Date(b.savedAt || 0) - new Date(a.savedAt || 0))
       .slice(0, 12);
     all[String(campaignId)] = sorted;
     writeAllCheckpoints(userCode, all);
@@ -428,12 +444,12 @@ export const SCENE_PALETTES = {
     background: '#080d0a',
     papyrus: '#151e18',
   },
-  // Закат в Маджуле (DS2): тёплое янтарное золото и закатная терракота
-  majula: {
-    primary: '#e8a94e',
-    secondary: '#9c4324',
-    background: '#140f0b',
-    papyrus: '#251a12',
+  // Багровый Портал: пылающий алый разлом, ночной индиго и обсидиановый камень
+  portal: {
+    primary: '#ea5c36',
+    secondary: '#8a1e1c',
+    background: '#0a0b12',
+    papyrus: '#1b1418',
   },
   // Храм Огня Пепла (DS3): холодный пепельный сланец, серебро и винный багрянец
   firelink3: {

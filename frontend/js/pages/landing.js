@@ -143,13 +143,25 @@ export function landingPage() {
 
       <!-- Главный баннер -->
       <section class="relative min-h-[88vh] flex items-center justify-center pt-16 overflow-hidden dark-vignette">
-        <img
-          src="${activeScene.img}"
-          alt="${t(activeScene.nameKey)}"
-          class="absolute inset-0 w-full h-full object-cover ${activeScene.imgClass || 'object-center'} pixel-art opacity-95 vivid-art"
-        />
-        <div class="absolute inset-0 bg-gradient-to-b from-[#0b0d10]/55 via-[#0b0d10]/15 to-[#0b0d10]/88"></div>
-        ${bonfireEffects('hero')}
+        ${
+          activeScene.aspectLockedStage
+            ? `<div class="hero-scene-stage" aria-hidden="true">
+                <img
+                  src="${activeScene.img}"
+                  alt="${t(activeScene.nameKey)}"
+                  class="w-full h-full object-cover pixel-art opacity-95 vivid-art"
+                />
+                ${bonfireEffects('hero')}
+              </div>
+              <div class="absolute inset-0 bg-gradient-to-b from-[#0b0d10]/55 via-[#0b0d10]/15 to-[#0b0d10]/88 pointer-events-none z-[7]"></div>`
+            : `<img
+                src="${activeScene.img}"
+                alt="${t(activeScene.nameKey)}"
+                class="absolute inset-0 w-full h-full object-cover ${activeScene.imgClass || 'object-center'} pixel-art opacity-95 vivid-art"
+              />
+              <div class="absolute inset-0 bg-gradient-to-b from-[#0b0d10]/55 via-[#0b0d10]/15 to-[#0b0d10]/88"></div>
+              ${bonfireEffects('hero')}`
+        }
 
         <div class="relative z-10 max-w-4xl mx-auto px-6 text-center py-20">
           <p class="anim-hero-epigraph font-lore italic text-xl sm:text-2xl text-[#efe5d4] drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] tracking-wide mb-3">
@@ -363,6 +375,33 @@ export function settingsPage() {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+
+        <!-- Режим автогенерации иллюстраций сцен -->
+        <div class="grimoire-card p-6 sm:p-7 space-y-4">
+          <div class="border-b border-[#c88b3a]/20 pb-3">
+            <h3 class="font-display text-lg uppercase tracking-[0.16em] text-[#c88b3a]">${t('sceneAutoGenTitle')}</h3>
+            <p class="font-lore text-base text-[#a9a091] mt-1">${t('sceneAutoGenDesc')}</p>
+          </div>
+          <div class="grid md:grid-cols-3 gap-3">
+            ${[
+              { id: 'location', titleKey: 'sceneAutoGenLocation', descKey: 'sceneAutoGenLocationDesc' },
+              { id: 'every_turn', titleKey: 'sceneAutoGenEveryTurn', descKey: 'sceneAutoGenEveryTurnDesc' },
+              { id: 'manual', titleKey: 'sceneAutoGenManual', descKey: 'sceneAutoGenManualDesc' },
+            ]
+              .map((opt) => {
+                const isSel = (state.sceneAutoGenMode || 'location') === opt.id;
+                return `
+                  <label data-autogen-card="${opt.id}" class="flex flex-col justify-between gap-2 p-4 bg-[#0e1014]/90 border ${isSel ? 'border-[#c88b3a]' : 'border-[#c88b3a]/15'} cursor-pointer transition-colors">
+                    <div class="flex items-start justify-between gap-2">
+                      <span class="font-display text-xs uppercase tracking-[0.12em] text-[#f3ead8]">${t(opt.titleKey)}</span>
+                      <input type="radio" name="sceneAutoGenMode" value="${opt.id}" class="accent-[#c88b3a] w-4 h-4 shrink-0 mt-0.5" ${isSel ? 'checked' : ''} />
+                    </div>
+                    <p class="font-lore text-sm text-[#9c9484] leading-snug">${t(opt.descKey)}</p>
+                  </label>`;
+              })
+              .join('')}
           </div>
         </div>
       </div>

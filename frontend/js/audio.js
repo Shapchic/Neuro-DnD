@@ -336,6 +336,59 @@ class SoundEngine {
     this.playPianoNote(146.83, { delay: 0.28, velocity: 0.08, duration: 1.9, brightness: 380 }); // D3 tension
   }
 
+  // Глубокий атмосферный звон открытия новой локации / раскрытия гримуара
+  playLocationChime() {
+    if (this.sfxVolume <= 0.01) return;
+    this.lastSfxAt = performance.now();
+    this.unlock();
+    this.playPianoNote(138.59, { delay: 0, velocity: 0.14, duration: 1.8, brightness: 760 }); // C#3
+    this.playPianoNote(207.65, { delay: 0.09, velocity: 0.11, duration: 1.7, brightness: 980 }); // G#3
+    this.playPianoNote(329.63, { delay: 0.2, velocity: 0.09, duration: 1.9, brightness: 1350 }); // E4
+  }
+
+  // Тёплый аккорд «КОСТЁР ЗАЖЖЁН» (вспышка пламени + светлый мажорный отзвук)
+  playBonfireLit() {
+    if (this.sfxVolume <= 0.01) return;
+    this.lastSfxAt = performance.now();
+    const ctx = this.ensureContext(true);
+    if (ctx) {
+      const now = ctx.currentTime;
+      const dur = 0.55;
+      const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < ch.length; i++) {
+        const env = Math.sin((i / ch.length) * Math.PI) * Math.exp(-i / (ch.length * 0.65));
+        ch[i] = (Math.random() * 2 - 1) * env;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(340, now);
+      lp.frequency.exponentialRampToValueAtTime(1150, now + 0.14);
+      lp.frequency.exponentialRampToValueAtTime(220, now + dur);
+      const g = ctx.createGain();
+      g.gain.value = 0.2;
+      src.connect(lp);
+      lp.connect(g);
+      g.connect(this.sfxGain);
+      src.start(now);
+    }
+    this.playPianoNote(138.59, { delay: 0.04, velocity: 0.15, duration: 2.1, brightness: 920 }); // C#3
+    this.playPianoNote(207.65, { delay: 0.11, velocity: 0.12, duration: 2.0, brightness: 1200 }); // G#3
+    this.playPianoNote(277.18, { delay: 0.18, velocity: 0.11, duration: 1.9, brightness: 1550 }); // C#4
+    this.playPianoNote(349.23, { delay: 0.26, velocity: 0.095, duration: 2.2, brightness: 1850 }); // F4 (Picardy glow)
+  }
+
+  // Короткий звонкий отзвук получения предмета / способности
+  playLootPopup() {
+    if (this.sfxVolume <= 0.01) return;
+    this.lastSfxAt = performance.now();
+    this.unlock();
+    this.playPianoNote(415.3, { delay: 0, velocity: 0.095, duration: 0.45, brightness: 1650 }); // G#4
+    this.playPianoNote(554.37, { delay: 0.075, velocity: 0.11, duration: 0.85, brightness: 2050 }); // C#5
+  }
+
   // Мягкий перекат кости + минорный обертон
   playDice() {
     if (this.sfxVolume <= 0.01) return;

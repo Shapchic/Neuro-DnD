@@ -396,7 +396,7 @@ export function savedCampaignsPage() {
                   : null;
                 const turns = cp?.sceneHistory?.length || 0;
                 return `
-              <div class="grimoire-card p-6 flex flex-col justify-between gap-5">
+              <div class="grimoire-card grimoire-book-card p-6 flex flex-col justify-between gap-5">
                 <div>
                   <div class="flex items-center justify-between gap-2 mb-1.5">
                     <span class="font-display text-[10px] uppercase tracking-[0.2em] text-[#c88b3a]">${t('chronicleWord')}</span>
