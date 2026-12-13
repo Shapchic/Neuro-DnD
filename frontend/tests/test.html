@@ -44,8 +44,14 @@
       listCampaignCheckpoints,
       restoreCampaignCheckpoint,
       deleteCampaignCheckpoint,
+      mergeServerCheckpoints,
     } from '../js/state.js';
-    import { recordVisitedLocation } from '../js/game.js';
+    import {
+      recordVisitedLocation,
+      formatMasterSceneMarkup,
+      shouldAutoGenerateSceneLocation,
+    } from '../js/game.js';
+    import { formatApiErrorDetail } from '../js/api.js';
 
     const out = document.getElementById('results');
     let passed = 0;
@@ -156,6 +162,74 @@
       assert(state.visitedLocations.length === 2, 'Should deduplicate revisited nodes');
       assert(state.visitedLocations[0].visits === 2, 'Should increment revisit counter');
       assert(state.currentLocationName === 'Таверна у леса', 'Current node updated');
+    });
+
+    test('mergeServerCheckpoints deduplicates and sorts newest first', () => {
+      const testCampId = '__unit_test_merge_cp__';
+      deleteCampaignCheckpoint(testCampId);
+      const merged = mergeServerCheckpoints(testCampId, [
+        { id: 'cp_old', label: 'Старый', is_auto: false, saved_at: '2026-01-01T10:00:00Z', snapshot: { heroCurrentHp: 12 } },
+        { id: 'cp_new', label: 'Новый', is_auto: false, saved_at: '2026-01-02T10:00:00Z', snapshot: { heroCurrentHp: 18 } },
+        { id: 'cp_old', label: 'Старый обновлён', is_auto: false, saved_at: '2026-01-03T10:00:00Z', snapshot: { heroCurrentHp: 15 } },
+      ]);
+      assert(merged.length === 2, `Expected 2 unique checkpoints, got ${merged.length}`);
+      assert(merged[0].id === 'cp_old' && merged[0].heroCurrentHp === 15, 'Newest updated checkpoint should be first');
+      assert(merged[1].id === 'cp_new', 'Second newest should follow');
+      deleteCampaignCheckpoint(testCampId);
+    });
+
+    test('formatMasterSceneMarkup renders markdown safely and strips HP/JSON leaks', () => {
+      const prevLang = state.language;
+      state.language = 'ru';
+      const xssTag = '<scr' + 'ipt>alert(1)<' + '/script>';
+      const raw = [
+        '### Часть 1: Сцена',
+        `Ты видишь **рыцаря** и *тень* с \`ключом\` ${xssTag}.`,
+        'HP: 14/20',
+        'JSON:',
+        '### Часть 2: Действия',
+        '1. **Атаковать** стража',
+        '- Отступить в тень',
+      ].join('\n');
+      const html = formatMasterSceneMarkup(raw);
+      state.language = prevLang;
+      assert(!html.includes('<scr' + 'ipt>'), 'Must escape raw script tags');
+      assert(html.includes('&lt;script&gt;'), 'Escaped script preserved as text');
+      assert(!html.includes('14/20') && !html.includes('JSON:'), 'Must strip HP and JSON metadata lines');
+      assert(html.includes('<strong') && html.includes('рыцаря'), 'Bold formatted');
+      assert(html.includes('<em') && html.includes('тень'), 'Italic formatted');
+      assert(html.includes('<code') && html.includes('ключом'), 'Inline code formatted');
+      assert(html.includes('◆') && html.includes('1.'), 'Bullet and numbered lists formatted');
+    });
+
+    test('shouldAutoGenerateSceneLocation enforces location, every_turn, and manual modes', () => {
+      assert(
+        !shouldAutoGenerateSceneLocation({ mode: 'location', locationChanged: false, hadSceneImage: true, narrativeLength: 300 }),
+        'location mode must not trigger on same location with long text'
+      );
+      assert(
+        shouldAutoGenerateSceneLocation({ mode: 'location', locationChanged: true, hadSceneImage: true, narrativeLength: 10 }),
+        'location mode triggers on location change'
+      );
+      assert(
+        shouldAutoGenerateSceneLocation({ mode: 'location', explicitLocPrompt: 'dark crypt', locationChanged: false, hadSceneImage: true }),
+        'location mode triggers on explicit location_image_prompt'
+      );
+      assert(
+        shouldAutoGenerateSceneLocation({ mode: 'every_turn', locationChanged: false, hadSceneImage: true, narrativeLength: 40 }),
+        'every_turn mode triggers on long narrative'
+      );
+      assert(
+        !shouldAutoGenerateSceneLocation({ mode: 'manual', explicitLocPrompt: 'dark crypt', locationChanged: true, hadSceneImage: false }),
+        'manual mode never auto-triggers'
+      );
+    });
+
+    test('formatApiErrorDetail handles strings, FastAPI 422 arrays, and fallbacks', () => {
+      assert(formatApiErrorDetail('Room closed', 'Fallback') === 'Room closed', 'String detail');
+      const arrMsg = formatApiErrorDetail([{ loc: ['body', 'email'], msg: 'value is not a valid email' }], 'Fallback');
+      assert(arrMsg.includes('email') && arrMsg.includes('valid email'), `Got: ${arrMsg}`);
+      assert(formatApiErrorDetail(null, 'HTTP 500') === 'HTTP 500', 'Fallback on null');
     });
 
     document.getElementById('summary').innerHTML =
