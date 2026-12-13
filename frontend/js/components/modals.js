@@ -1,6 +1,7 @@
 import {
   state,
   saveScenePreference,
+  saveSceneAutoGenPreference,
   saveLanguagePreference,
   listCampaignCheckpoints,
   deleteCampaignCheckpointSlot,
@@ -312,6 +313,14 @@ export function openSettingsModal(onChange) {
           <label class="flex items-center p-2.5 bg-[#0e1014] border border-[#c88b3a]/20 cursor-pointer"><input type="radio" name="mlang" value="en" class="mr-3 accent-[#c88b3a]" ${state.language === 'en' ? 'checked' : ''}>English</label>
         </div>
       </div>
+      <div>
+        <h4 class="font-display text-xs uppercase tracking-[0.16em] text-[#c88b3a] mb-2">${t('sceneAutoGenTitle')}</h4>
+        <select id="modalSceneAutoGen" class="ds-input !text-xs">
+          <option value="location" ${(state.sceneAutoGenMode || 'location') === 'location' ? 'selected' : ''}>${t('sceneAutoGenLocation')}</option>
+          <option value="every_turn" ${state.sceneAutoGenMode === 'every_turn' ? 'selected' : ''}>${t('sceneAutoGenEveryTurn')}</option>
+          <option value="manual" ${state.sceneAutoGenMode === 'manual' ? 'selected' : ''}>${t('sceneAutoGenManual')}</option>
+        </select>
+      </div>
       <div class="flex justify-end">
         <button type="button" data-close class="btn-ember !py-2 !px-5 !text-xs">${t('apply')}</button>
       </div>
@@ -325,6 +334,16 @@ export function openSettingsModal(onChange) {
       onChange();
     });
   });
+  const autoGenSel = overlay.querySelector('#modalSceneAutoGen');
+  if (autoGenSel) {
+    autoGenSel.addEventListener('change', (e) => {
+      const val = e.target.value;
+      if (['location', 'every_turn', 'manual'].includes(val)) {
+        state.sceneAutoGenMode = val;
+        saveSceneAutoGenPreference();
+      }
+    });
+  }
   overlay.querySelectorAll('input[name="mlang"]').forEach((r) => {
     r.addEventListener('change', (e) => {
       state.language = e.target.value;

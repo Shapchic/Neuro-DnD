@@ -481,12 +481,12 @@ export function createCharacterPage() {
                     ${t('uploadFile')}
                     <input id="charAvatarFile" type="file" accept="image/*" class="hidden" />
                   </label>
-                  <button type="button" id="stubGenerateAvatar" class="btn-ember !py-2 !px-2 !text-[11px]">
+                  <button type="button" id="generateAvatarBtn" class="btn-ember !py-2 !px-2 !text-[11px]">
                     ${t('generateBtn')}
                   </button>
                 </div>
                 <p class="text-[11px] text-[#7f786d] leading-snug">
-                  ${t('generateStubNote')}
+                  ${t('generatePortraitHint')}
                 </p>
               </div>
             </div>
