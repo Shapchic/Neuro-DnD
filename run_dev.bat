@@ -17,12 +17,13 @@ if not exist "data\cache" mkdir "data\cache"
 if not exist "data\logs" mkdir "data\logs"
 
 echo ==============================================================
-echo   NEURO-DND: Backend Server & Local AI Inference Engine
+echo   NEURO-DND: Backend Server ^& Local AI Inference Engine
 echo ==============================================================
 echo   Web UI:        http://localhost:8000/
 echo   API Docs:      http://localhost:8000/docs
 echo   AI Status:     http://localhost:8000/api/ai/status
 echo   System Health: http://localhost:8000/api/health
+echo   Client Tests:  http://localhost:8000/tests/test.html
 echo ==============================================================
 echo.
 

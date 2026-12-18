@@ -7,4 +7,5 @@ httpx
 requests
 websocket-client
 python-multipart
+bcrypt
 # python-multipart is a dependency of fastapi for form data, good to have it explicit.

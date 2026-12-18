@@ -78,7 +78,7 @@ def test_custom_database_name_creates_and_reuses_existing_db(isolated_db_env, mo
     assert loaded.username == "EnvHero"
 
 
-def test_bearer_sessions_lifecycle_and_password_hash_unchanged(isolated_db_env):
+def test_bearer_sessions_lifecycle_and_bcrypt_password_hash(isolated_db_env):
     with TestClient(app) as client:
         # 1. Register issues both user_code and Bearer session_token
         r_reg = client.post(
@@ -96,10 +96,22 @@ def test_bearer_sessions_lifecycle_and_password_hash_unchanged(isolated_db_env):
         assert token1 and len(token1) >= 32
         assert reg_data["expires_at"] is not None
 
-        # Password hashing algorithm must remain unchanged (SHA256 + static PASSWORD_SALT)
+        # Password must be hashed with bcrypt (unique random per-password salt)
         stored_user = users_repo.get_user_by_code(user_code)
         assert stored_user is not None
-        assert stored_user.hashed_password == security.hash_password("AbyssPassword1!")
+        assert stored_user.hashed_password.startswith(("$2a$", "$2b$", "$2y$"))
+        assert stored_user.hashed_password != "AbyssPassword1!"
+        assert security.verify_password("AbyssPassword1!", stored_user.hashed_password) is True
+        assert security.verify_password("WrongPassword1!", stored_user.hashed_password) is False
+        assert security.hash_password("AbyssPassword1!") != stored_user.hashed_password
+        assert security.verify_password("AbyssPassword1!", "not-a-bcrypt-hash") is False
+
+        # Passwords longer than bcrypt's 72-byte raw limit still hash and verify cleanly
+        long_pw = "A" * 100 + "!9"
+        long_hash = security.hash_password(long_pw)
+        assert long_hash.startswith(("$2a$", "$2b$", "$2y$"))
+        assert security.verify_password(long_pw, long_hash) is True
+        assert security.verify_password(long_pw + "x", long_hash) is False
 
         # Raw token must NEVER be stored in plaintext in user_sessions
         with database.read_connection() as conn:

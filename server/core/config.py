@@ -33,9 +33,9 @@ SYSTEM_PROMPT_FILE = PROMPTS_DIR / "system_prompt.txt"
 EXAMPLES_FILE = PROMPTS_DIR / "examples.md"
 
 
-# --- AI Inference Services (Tailscale) ---
+# --- AI Inference Services (localhost by default) ---
 # 1. Ollama (Text generation via Qwen)
-QWEN_API_URL = os.getenv("QWEN_API_URL", "http://100.126.92.69:11434/api/generate")
+QWEN_API_URL = os.getenv("QWEN_API_URL", "http://127.0.0.1:11434/api/generate")
 
 
 def _derive_chat_api_url(url: str) -> str:
@@ -45,7 +45,7 @@ def _derive_chat_api_url(url: str) -> str:
 
 
 QWEN_CHAT_API_URL = os.getenv("QWEN_CHAT_API_URL") or _derive_chat_api_url(QWEN_API_URL)
-QWEN_TEXT_MODEL = os.getenv("QWEN_TEXT_MODEL", "qwen-text")
+QWEN_TEXT_MODEL = os.getenv("QWEN_TEXT_MODEL", "qwen2.5:7b")
 QWEN_TIMEOUT = float(os.getenv("QWEN_TIMEOUT", "120.0"))
 QWEN_NUM_CTX = int(os.getenv("QWEN_NUM_CTX", "5120"))
 QWEN_KEEP_ALIVE = os.getenv("QWEN_KEEP_ALIVE", "2m")
@@ -54,8 +54,8 @@ QWEN_TOP_P = float(os.getenv("QWEN_TOP_P", "0.92"))
 QWEN_REPEAT_PENALTY = float(os.getenv("QWEN_REPEAT_PENALTY", "1.08"))
 
 # 2. ComfyUI (Image generation)
-COMFYUI_SERVER_ADDRESS = os.getenv("COMFYUI_SERVER_ADDRESS", "mrskele.tail5c1221.ts.net")
-COMFYUI_API_URL = os.getenv("COMFYUI_API_URL", f"https://{COMFYUI_SERVER_ADDRESS}")
+COMFYUI_SERVER_ADDRESS = os.getenv("COMFYUI_SERVER_ADDRESS", "127.0.0.1:8188")
+COMFYUI_API_URL = os.getenv("COMFYUI_API_URL", f"http://{COMFYUI_SERVER_ADDRESS}")
 COMFYUI_TIMEOUT = float(os.getenv("COMFYUI_TIMEOUT", "180.0"))
 QWEN_IMAGE_MODEL = os.getenv("QWEN_IMAGE_MODEL", "qwen_image_2.1_turbo_Q4_K_M.gguf")
 WORKFLOWS_DIR = ROOT_DIR / "server" / "workflows"
@@ -74,9 +74,8 @@ IMAGE_CACHE_INDEX_FILE = Path(os.getenv("IMAGE_CACHE_INDEX_FILE", str(CACHE_DIR 
 MAX_IMAGE_CACHE_MB = int(os.getenv("MAX_IMAGE_CACHE_MB", "1024"))
 
 # --- Security ---
-# For simplicity, we're not using a complex signing key, but this is where it would go.
+# Secret key for HMAC derivation of public room player IDs.
 SECRET_KEY = os.getenv("SECRET_KEY", "a_very_secret_default_key_for_dev")
-PASSWORD_SALT = os.getenv("PASSWORD_SALT", "a_not_so_secret_salt_for_dev_passwords")
 
 # --- Ensure directories exist ---
 DATA_DIR.mkdir(exist_ok=True)
