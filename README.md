@@ -162,9 +162,9 @@ ollama cp qwen2.5:7b qwen-text
 
 | Компонент | Файл в `qwen_api.json` | Куда положить в ComfyUI | Откуда скачать (Hugging Face) |
 |---|---|---|---|
-| **UNet (GGUF Q4_K_M)** | `qwen_image_2.1_turbo_Q4_K_M.gguf` | `ComfyUI/models/unet/` *(или `models/diffusion_models/`)* | GGUF-квантизации Qwen-Image-2.1-Turbo (например, `unsloth/Qwen-Image-2.1-Turbo-GGUF` / `vantagewithai/Qwen-Image-2.1-turbo-ComfyUI-GGUF`) либо официальные safetensors из [`Comfy-Org/Qwen-Image-2.1`](https://huggingface.co/Comfy-Org/Qwen-Image-2.1) |
-| **Text Encoder (CLIP)** | `qwen3vl_8b_int8_convrot.safetensors` | `ComfyUI/models/text_encoders/` *(или `models/clip/`)* | [`Comfy-Org/Qwen3-VL`](https://huggingface.co/Comfy-Org/Qwen3-VL) / [`Comfy-Org/Qwen-Image-2.1`](https://huggingface.co/Comfy-Org/Qwen-Image-2.1) |
-| **VAE** | `qwen_image_2.1_vae_bf16.safetensors` | `ComfyUI/models/vae/` | [`Comfy-Org/Qwen-Image-2.1`](https://huggingface.co/Comfy-Org/Qwen-Image-2.1) |
+| **UNet (GGUF Q4_K_M)** | `qwen_image_2.1_turbo_Q4_K_M.gguf` | `ComfyUI/models/unet/` *(или `models/diffusion_models/`)* | [`molbal/Qwen-Image-2.1-Turbo-GGUF`](https://huggingface.co/molbal/Qwen-Image-2.1-Turbo-GGUF) или [`Abiray/Qwen-Image-2.1-Turbo-GGUF`](https://huggingface.co/Abiray/Qwen-Image-2.1-Turbo-GGUF) *(либо официальные safetensors в [`Comfy-Org/Qwen-Image-2.1`](https://huggingface.co/Comfy-Org/Qwen-Image-2.1))* |
+| **Text Encoder (CLIP)** | `qwen3vl_8b_int8_convrot.safetensors` | `ComfyUI/models/text_encoders/` *(или `models/clip/`)* | [`Comfy-Org/Qwen-Image-2.1`](https://huggingface.co/Comfy-Org/Qwen-Image-2.1) (`text_encoders/`) или [`Comfy-Org/Qwen3-VL`](https://huggingface.co/Comfy-Org/Qwen3-VL) |
+| **VAE** | `qwen_image_2.1_vae_bf16.safetensors` | `ComfyUI/models/vae/` | [`Comfy-Org/Qwen-Image-2.1`](https://huggingface.co/Comfy-Org/Qwen-Image-2.1) (`vae/`) |
 
 > Если вы скачали другую квантизацию (например, `Q5_K_M`, `Q8_0` или `safetensors`), просто обновите имя файла в `server/workflows/qwen_api.json` (узлы `1`, `2`, `3`) и в `QWEN_IMAGE_MODEL` в `.env`. Для `safetensors`-версии UNet замените узел `UnetLoaderGGUF` на встроенный `UNETLoader`.
 
