@@ -3,7 +3,7 @@ chcp 65001 >nul
 title Neuro-DnD Infrastructure Setup
 
 echo ============================================================
-echo   Neuro-DnD: Infrastructure & Local AI Setup
+echo   Neuro-DnD: Infrastructure ^& Local AI Setup
 echo ============================================================
 echo.
 
@@ -49,19 +49,10 @@ echo [+] Directories ready: data/images, data/cache, data/logs
 REM 5. Network & Inference Services Connectivity Check
 echo.
 echo ============================================================
-echo   Checking AI Inference Services (Tailscale: 100.126.92.69)
+echo   Checking AI Inference Services (from .env)
 echo ============================================================
-ping -n 1 -w 1500 100.126.92.69 >nul 2>&1
-if %ERRORLEVEL% EQU 0 (
-    echo [+] Tailscale node 100.126.92.69 is REACHABLE (Ping OK).
-) else (
-    echo [!] WARNING: Tailscale node 100.126.92.69 is NOT REACHABLE via ping.
-    echo     Please verify Tailscale VPN connection.
-)
-
-echo [*] Running detailed services diagnostic...
-python -c "import httpx; r=httpx.get('http://100.126.92.69:11434/api/tags', timeout=3.0); print('  [+] Ollama Text Service (Qwen): ONLINE (HTTP', r.status_code, ')') if r.status_code==200 else print('  [-] Ollama returned:', r.status_code)" 2>nul || echo   [-] Ollama Text Service: OFFLINE or UNREACHABLE
-python -c "import httpx; r=httpx.get('https://mrskele.tail5c1221.ts.net/system_stats', timeout=3.0, verify=False); print('  [+] ComfyUI Image Service: ONLINE (HTTP', r.status_code, ')') if r.status_code==200 else print('  [-] ComfyUI returned:', r.status_code)" 2>nul || echo   [-] ComfyUI Image Service: OFFLINE or UNREACHABLE
+python -c "from server.core import config; import httpx; u=config.QWEN_API_URL.rsplit('/',2)[0]+'/api/tags'; r=httpx.get(u, timeout=3.0); print('  [+] Ollama Text Service:', u, 'ONLINE (HTTP', r.status_code, ')') if r.status_code==200 else print('  [-] Ollama returned:', r.status_code)" 2>nul || echo   [-] Ollama Text Service: OFFLINE or UNREACHABLE (start Ollama or check QWEN_API_URL in .env)
+python -c "from server.core import config; import httpx; u=config.COMFYUI_API_URL.rstrip('/')+'/system_stats'; r=httpx.get(u, timeout=3.0, verify=False); print('  [+] ComfyUI Image Service:', u, 'ONLINE (HTTP', r.status_code, ')') if r.status_code==200 else print('  [-] ComfyUI returned:', r.status_code)" 2>nul || echo   [-] ComfyUI Image Service: OFFLINE or UNREACHABLE (optional; start ComfyUI or check COMFYUI_API_URL in .env)
 
 echo.
 echo ============================================================

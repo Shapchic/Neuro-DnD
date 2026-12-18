@@ -6,9 +6,18 @@
 
 ---
 
+## Команда разработки
+
+- **`gtx1650g6` (Велибеков Нариман) — Тимлид / разработчик БД:** стартовый каркас проекта, миграция хранения данных (пользователи, сессии, герои, кампании, журнал и чекпоинты) на SQLite (`WAL`, `server/db/*`) и unit-тесты БД, упорядочивание структуры репозитория, ревью и слияние PR в `main`.
+- **`Shapchic` (Шапошников Антон) — Бэкенд-разработчик:** перевод AI-агента с Gemini на локальный Qwen, серверное API и сквозная интеграция с фронтендом/SSE, неблокирующий async I/O и `InMemoryRoomStore`, серверный откат чекпоинтов (`/restore`), безопасность (закрытие IDOR, изоляция `user_code` и кэша, лимитеры) и интеграционные автотесты.
+- **`zGERMANTz` (Циопич Максим) — Фронтенд-разработчик (UI/UX):** декомпозиция монолитного `index.html` в модульную SPA-архитектуру (30+ JS/CSS-модулей) с офлайн-ассетами (Tailwind, WOFF2, WebP), dark fantasy редизайн (темы, 3D-гримуар, SVG `d20`, карта пути, лут-уведомления, саундтрек и UI SFX), локализация RU/EN, мобильный интерфейс и клиентские unit-тесты.
+- **`carsonxman` (Данилов Всеволод) — AI/ML-разработчик:** настройка пайплайнов Ollama (`/api/chat`) и ComfyUI, кастомные портреты и сохранение внешности героя в сценах (`TextEncodeQwenImage21`), автогенерация локаций (`768×432`), координация общей VRAM, защита от переполнения контекста (`HTTP 400`), фильтр отказов, парсинг игровых механик HP и профильные тесты.
+
+---
+
 ## Возможности
 
-- **AI-Мастер (Ollama / Qwen):** потоковая генерация ответов (SSE), ведение истории кампании, проверки характеристик и броски кубиков (`d4`–`d100`), отслеживание HP, инвентаря, способностей, врагов и локаций.
+- **AI-Мастер (Ollama / Qwen):** потоковая генерация ответов (SSE), ведение истории кампании, проверки характеристик и броски кубиков (`d2`–`d100`), отслеживание HP, инвентаря, способностей, врагов и локаций.
 - **Генерация изображений (ComfyUI):** портреты героев, локации, враги и предметы с сохранением внешности героя в сцене (референс-генерация `TextEncodeQwenImage21`), дисковый LRU-кэш и координация общей VRAM между Ollama и ComfyUI.
 - **Аккаунты и сессии (SQLite):** регистрация, вход, Bearer-сессии с TTL и отзывом (`logout` / `logout-all`), профили и настройки пользователей.
 - **Герои, кампании и сохранения (SQLite):** создание и редактирование персонажей, ведение журнала кампании, ручные и автоматические чекпоинты (ротация до 12 слотов) с откатом состояния.
@@ -85,22 +94,21 @@ setup.bat
 `setup.bat` создаст `.venv`, установит зависимости из `requirements.txt`, создаст `.env` из `.env.example` (если `.env` ещё нет) и проверит доступность AI-сервисов.
 
 ### 2. Настройка `.env`
-Основные параметры в `.env`:
+По умолчанию `.env.example` настроен на **локальный запуск (`localhost`)**. Основные параметры:
 ```ini
-# --- AI Inference Services (Tailscale) ---
-QWEN_API_URL=http://100.126.92.69:11434/api/generate
-QWEN_TEXT_MODEL=qwen-text
+# --- AI Inference Services (localhost by default) ---
+QWEN_API_URL=http://127.0.0.1:11434/api/generate
+QWEN_TEXT_MODEL=qwen2.5:7b
 QWEN_TIMEOUT=120.0
 
-COMFYUI_SERVER_ADDRESS=mrskele.tail5c1221.ts.net
-COMFYUI_API_URL=https://mrskele.tail5c1221.ts.net
-COMFYUI_FALLBACK_IP=100.126.92.69
+COMFYUI_SERVER_ADDRESS=127.0.0.1:8188
+COMFYUI_API_URL=http://127.0.0.1:8188
+# COMFYUI_FALLBACK_IP=
 COMFYUI_TIMEOUT=180.0
 QWEN_IMAGE_MODEL=qwen_image_2.1_turbo_Q4_K_M.gguf
 
 # --- Security ---
 SECRET_KEY=change_me_in_production
-PASSWORD_SALT=change_me_in_production
 
 # --- Database (SQLite WAL) ---
 DATABASE_NAME=neuro_dnd.db
@@ -113,7 +121,7 @@ MAX_CONCURRENT_IMAGE_GENERATIONS=1
 ENABLE_IMAGE_CACHE=true
 MAX_IMAGE_CACHE_MB=1024
 ```
-> Для работы с удалёнными Ollama и ComfyUI должен быть включён **Tailscale**.
+> Если Ollama и ComfyUI запущены на другой машине (в локальной сети или через Tailscale), просто замените `127.0.0.1` в `.env` на адрес удалённого хоста.
 
 ### 3. Запуск сервера
 ```bash
@@ -124,6 +132,59 @@ run_dev.bat
 - **Swagger / API Docs:** `http://localhost:8000/docs`
 - **Health check:** `http://localhost:8000/api/health`
 - **Статус очередей AI и кэша:** `http://localhost:8000/api/ai/status`
+
+---
+
+## Локальное развёртывание AI-сервисов (Ollama и ComfyUI)
+
+Чтобы поднять проект полностью на своей машине без чужого хоста и Tailscale, нужны локально запущенные **Ollama** (обязательно для AI-Мастера) и **ComfyUI** (опционально — для генерации портретов и сцен; если ComfyUI не запущен, игра продолжает работать в текстовом режиме без ошибок).
+
+### 1. Текстовая модель (Ollama) — что стоит за `qwen-text`
+Имя `qwen-text`, которое использовалось на общем хосте команды, — это локальный алиас в Ollama поверх инструктивной модели семейства **Qwen 2.5 / Qwen 3** с поддержкой русского языка и JSON-вывода.
+
+Установите [Ollama](https://ollama.com/) и загрузите одну из моделей:
+```bash
+# Минимум (быстрее, меньше VRAM):
+ollama pull qwen2.5:7b
+
+# Альтернативы с более высоким качеством сюжета и JSON:
+# ollama pull qwen3:8b
+# ollama pull qwen2.5:14b
+```
+Далее либо укажите скачанное имя прямо в `.env` (`QWEN_TEXT_MODEL=qwen2.5:7b`), либо создайте локальный алиас `qwen-text`:
+```bash
+ollama cp qwen2.5:7b qwen-text
+```
+По умолчанию Ollama слушает `http://127.0.0.1:11434`, что уже совпадает с `.env.example`.
+
+### 2. Генерация изображений (ComfyUI) — веса и куда их положить
+Граф генерации лежит в `server/workflows/qwen_api.json` и использует архитектуру **Qwen-Image 2.1 Turbo** (8 шагов, `cfg=1.0`, сэмплер `euler / simple`). Требуются 3 файла весов:
+
+| Компонент | Файл в `qwen_api.json` | Куда положить в ComfyUI | Откуда скачать (Hugging Face) |
+|---|---|---|---|
+| **UNet (GGUF Q4_K_M)** | `qwen_image_2.1_turbo_Q4_K_M.gguf` | `ComfyUI/models/unet/` *(или `models/diffusion_models/`)* | GGUF-квантизации Qwen-Image-2.1-Turbo (например, `unsloth/Qwen-Image-2.1-Turbo-GGUF` / `vantagewithai/Qwen-Image-2.1-turbo-ComfyUI-GGUF`) либо официальные safetensors из [`Comfy-Org/Qwen-Image-2.1`](https://huggingface.co/Comfy-Org/Qwen-Image-2.1) |
+| **Text Encoder (CLIP)** | `qwen3vl_8b_int8_convrot.safetensors` | `ComfyUI/models/text_encoders/` *(или `models/clip/`)* | [`Comfy-Org/Qwen3-VL`](https://huggingface.co/Comfy-Org/Qwen3-VL) / [`Comfy-Org/Qwen-Image-2.1`](https://huggingface.co/Comfy-Org/Qwen-Image-2.1) |
+| **VAE** | `qwen_image_2.1_vae_bf16.safetensors` | `ComfyUI/models/vae/` | [`Comfy-Org/Qwen-Image-2.1`](https://huggingface.co/Comfy-Org/Qwen-Image-2.1) |
+
+> Если вы скачали другую квантизацию (например, `Q5_K_M`, `Q8_0` или `safetensors`), просто обновите имя файла в `server/workflows/qwen_api.json` (узлы `1`, `2`, `3`) и в `QWEN_IMAGE_MODEL` в `.env`. Для `safetensors`-версии UNet замените узел `UnetLoaderGGUF` на встроенный `UNETLoader`.
+
+### 3. Необходимые узлы ComfyUI
+- **Актуальная версия [ComfyUI](https://github.com/comfyanonymous/ComfyUI):** содержит встроенные узлы `CLIPLoader` (`type="qwen_image"`), `VAELoader`, `CLIPTextEncode`, `LoadImage`, `EmptyLatentImage`, `KSampler`, `VAEDecode`, `SaveImage`, а также нативный узел **`TextEncodeQwenImage21`** (используется в `server/utils/image.py` для передачи референс-портрета героя в сцену).
+- **1 кастомный пакет — [`ComfyUI-GGUF`](https://github.com/city96/ComfyUI-GGUF):** добавляет узел **`UnetLoaderGGUF`** для загрузки `.gguf`-весов. Устанавливается через ComfyUI Manager или вручную:
+  ```bash
+  cd ComfyUI/custom_nodes
+  git clone https://github.com/city96/ComfyUI-GGUF.git
+  pip install -r ComfyUI-GGUF/requirements.txt
+  ```
+Запустите ComfyUI локально (`python main.py --listen 127.0.0.1 --port 8188`) — адрес `http://127.0.0.1:8188` уже выставлен в `.env.example`.
+
+### 4. Требования к видеопамяти (VRAM) и ОЗУ
+Бэкенд автоматически координирует общую VRAM между Ollama и ComfyUI: перед генерацией изображения выгружает LLM из видеопамяти (`keep_alive: 0`), а перед генерацией текста освобождает кэш ComfyUI (`/free`), при лимите `MAX_CONCURRENT_IMAGE_GENERATIONS=1`. Поэтому обе модели **не обязаны помещаться в VRAM одновременно**.
+
+| Режим запуска | Минимум VRAM | Комфортно VRAM | ОЗУ (RAM) |
+|---|---|---|---|
+| **Только текст (Ollama `qwen2.5:7b` / `qwen3:8b`, без ComfyUI)** | 6–8 ГБ | 12 ГБ *(под 14B-модель)* | 16 ГБ |
+| **Полный режим (Ollama + ComfyUI Qwen-Image 2.1 Turbo Q4_K_M поочерёдно)** | **12 ГБ** *(например, RTX 3060 / 4070 / 5070 12 ГБ)* | 16–24 ГБ *(меньше offload в RAM при переключении)* | 16–32 ГБ |
 
 ---
 
